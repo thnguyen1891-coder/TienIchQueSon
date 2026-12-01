@@ -187,11 +187,13 @@
       walker.currentNode = lb;
       let n, steps = 0, val = null;
       while ((n = walker.nextNode()) && steps++ < 60) {
-        if (lb.contains(n)) continue;
+        // Ô nhập có thể nằm NGAY TRONG ô chứa nhãn (VD trang Khám bệnh nội trú: <td>Họ tên <input id="hoten"></td>)
+        // -> xét ô nhập TRƯỚC khi bỏ qua các phần tử chữ nằm trong nhãn
         if ((n.tagName === 'INPUT' && !/^(hidden|checkbox|radio|button)$/i.test(n.type)) || n.tagName === 'TEXTAREA') {
           if (isVisible(n)) { val = String(n.value || '').trim(); break; }
           continue;
         }
+        if (lb.contains(n)) continue;
         if (n.tagName === 'SELECT') continue;
         // Ô hiển thị dạng chữ (span/td) ngay sau nhãn, không phải nhãn khác
         const t = ownText(n).normalize('NFC');
@@ -337,12 +339,13 @@
       return 'unknown';
     }
     const tds = Array.from(tr.querySelectorAll(':scope > td'));
-    const statusTd = tds.find(td => /^(Đã ký|Chưa ký|Đã cập nhật|Đang ký|Ký lỗi|Đã kh(óa|oá))/i.test((td.textContent || '').normalize('NFC').trim()))
+    // Trạng thái khóa có thể là "Đã khóa" hoặc "🔒Đang khóa🔒" (có biểu tượng ổ khóa 2 bên)
+    const statusTd = tds.find(td => /^[^A-Za-zÀ-ỹĐđ]*(Đã ký|Chưa ký|Đã cập nhật|Đang ký|Ký lỗi|(Đã|Đang)\s*kh(óa|oá))/i.test((td.textContent || '').normalize('NFC').trim()))
       || tds[1];
     const t = ((statusTd || tr).textContent || '').normalize('NFC').trim();
     if (/Đã ký/i.test(t)) return 'done';
     if (/Chưa ký/i.test(t)) return 'todo';
-    if (/Đã kh(óa|oá)/i.test(t)) return 'locked';
+    if (/(Đã|Đang)\s*kh(óa|oá)/i.test(t)) return 'locked';
     return 'unknown';
   }
 
@@ -404,7 +407,7 @@
   function isInDocGridRow(el) {
     if (el.closest('tr.jqgrow, #smartca-ad-grid-thong-tin-phieu')) return true; // ô trong lưới phiếu (VD trạng thái "Đã khóa")
     const tr = el.closest('tr');
-    return !!(tr && /Đã ký|Chưa ký|Đã cập nhật|Đã kh(óa|oá)/i.test(tr.textContent || ''));
+    return !!(tr && /Đã ký|Chưa ký|Đã cập nhật|(Đã|Đang)\s*kh(óa|oá)/i.test((tr.textContent || '').normalize('NFC')));
   }
 
   const NODATA_RE = /không có dữ liệu|không tìm thấy dữ liệu|không tải được tài liệu|không tải được file|không có file/i;
@@ -1910,7 +1913,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.1)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.2)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
