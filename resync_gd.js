@@ -67,19 +67,32 @@
     }
     return null;
   }
-  // Tìm theo kỳ quyết toán = tháng của ngày ra; mọi trạng thái, mọi loại KCB
+  // Tách ngày ra "dd/mm/yyyy ..." -> { mm, yyyy } (DÙNG CHUNG cho mọi lượt tìm, tránh lấy nhầm NGÀY thành THÁNG)
+  function kyOf(ngayRa) {
+    const m = /(\d{2})\/(\d{2})\/(\d{4})/.exec(String(ngayRa || ''));
+    return m && +m[2] >= 1 && +m[2] <= 12 ? { mm: m[2], yyyy: m[3] } : null;
+  }
+  // Chọn 1 ô của kỳ quyết toán và kiểm tra ô đã nhận đúng giá trị; không đúng -> báo lỗi, KHÔNG tìm với kỳ sai
+  function pickKy(name, label, text) {
+    const c = window[name];
+    if (!selectComboText(name, new RegExp('^' + text + '$', 'i')) || String(c.GetText()).trim().toLowerCase() !== String(text).toLowerCase()) {
+      throw new Error(`Không chọn được ${label} "${text}" của kỳ quyết toán`);
+    }
+  }
+  // Tìm theo kỳ quyết toán = tháng của ngày ra; mọi loại KCB
   let curKy = '';
   // tt: "Chưa đề nghị thanh toán" (tìm để XÓA) hoặc "Đã đề nghị thanh toán" (chỉ để kiểm tra, KHÔNG xóa)
   async function searchMonth(mm, yyyy, tt = 'Chưa đề nghị thanh toán', hs = 'Hồ sơ đúng') {
     const ky = mm + '/' + yyyy + '|' + tt + '|' + hs;
     if (curKy === ky) return;
+    curKy = ''; // lỗi giữa chừng -> lần sau phải tìm lại từ đầu
     selectComboText('cb_LoaiKCB', /^Tất cả$/i);
     // Trạng thái HS (mặc định "Hồ sơ đúng"); Trạng thái TT theo tham số
     if (!selectComboText('cb_TrangThaiHS', new RegExp('^' + hs + '$', 'i'))) throw new Error(`Không chọn được Trạng thái HS "${hs}"`);
     if (!selectComboText('cb_TrangThaiTT', new RegExp('^' + tt + '$', 'i'))) throw new Error(`Không chọn được Trạng thái TT "${tt}"`);
-    selectComboText('cbx_thoigian', /^Tháng$/i);
-    selectComboText('cbx_thang', new RegExp('^' + Number(mm) + '$'));
-    selectComboText('cbx_nam', new RegExp('^' + yyyy + '$'));
+    pickKy('cbx_thoigian', 'loại kỳ', 'Tháng');
+    pickKy('cbx_thang', 'tháng', String(Number(mm)));
+    pickKy('cbx_nam', 'năm', String(yyyy));
     const b = findSearchButton();
     if (!b) throw new Error('Không thấy nút "Tìm kiếm" của cổng');
     b.DoClick();
@@ -191,6 +204,7 @@
 
   async function run(dry, ui, limit = 0) {
     running = true; stop = false; ui.busy(true);
+    curKy = ''; // người dùng có thể đã đổi bộ lọc bằng tay -> luôn đặt lại kỳ ở đầu mỗi lượt
     let deletedNow = 0;
     let q;
     try { q = await getQueue(); } catch (e) { ui.log('❌ ' + e.message); running = false; ui.busy(false); return; }
@@ -203,7 +217,7 @@
       for (const x of todo) {
         if (stop) { ui.log('⛔ Đã dừng.'); break; }
         if (limit && deletedNow >= limit) { ui.log(`(Xóa thử: dừng sau ${limit} hồ sơ - kiểm tra trên cổng rồi bấm "Xóa trên cổng" để xóa tiếp)`); break; }
-        const [dd, mm, yyyy] = (x.ngayRa.match(/(\d{2})\/(\d{2})\/(\d{4})/) || []).slice(1);
+        const { mm, yyyy } = kyOf(x.ngayRa) || {};
         if (!mm) { x.gd = 'error'; x.gdNote = 'Thiếu ngày ra'; continue; }
         ui.status(`${x.name} (${x.ngayRa})`);
         try {
@@ -241,9 +255,9 @@
       if (nf.length && !stop) ui.log(`Kiểm tra ${nf.length} HS không thấy ở mục "Đã đề nghị thanh toán"...`);
       for (const x of nf) {
         if (stop) break;
-        const [, mm, yyyy] = (x.ngayRa.match(/(\d{2})\/(\d{2})\/(\d{4})/) || []);
+        const { mm, yyyy } = kyOf(x.ngayRa) || {};
         if (!mm) continue;
-        ui.status(`Kiểm tra đã ĐNTT: ${x.name}`);
+        ui.status(`Kiểm tra đã ĐNTT: ${x.name} (kỳ ${mm}/${yyyy})`);
         try {
           await searchMonth(mm, yyyy, 'Đã đề nghị thanh toán');
           await filterName(x.name);
@@ -273,6 +287,7 @@
   //  ⏳ notup : chưa thấy -> chờ thêm rồi kiểm tra lại
   async function checkUp(ui) {
     running = true; stop = false; ui.busy(true);
+    curKy = '';
     try {
       const q = await getQueue();
       const list = q.filter(x => x.his === 'done' && (x.gd === 'deleted' || x.gd === 'absent') && x.up !== 'up');
@@ -283,9 +298,9 @@
         for (const x of list) {
           if (stop) break;
           if (pass === 'any' && x.up !== 'notup') continue;
-          const [, mm, yyyy] = (x.ngayRa.match(/(\d{2})\/(\d{2})\/(\d{4})/) || []);
-          if (!mm) continue;
-          ui.status(`${pass === 'ok' ? 'Kiểm tra' : 'Tìm ở mọi trạng thái'}: ${x.name}`);
+          const { mm, yyyy } = kyOf(x.ngayRa) || {};
+          if (!mm) { if (pass === 'ok') ui.log(`❌ ${x.name}: thiếu ngày ra`); continue; }
+          ui.status(`${pass === 'ok' ? 'Kiểm tra' : 'Tìm ở mọi trạng thái'}: ${x.name} (kỳ ${mm}/${yyyy})`);
           try {
             if (pass === 'ok') await searchMonth(mm, yyyy, 'Chưa đề nghị thanh toán', 'Hồ sơ đúng');
             else await searchMonth(mm, yyyy, 'Tất cả', 'Tất cả');
@@ -303,7 +318,7 @@
             } else if (hit.length) {
               x.up = 'upbad'; x.upNote = 'Có trên cổng nhưng KHÔNG ở "Hồ sơ đúng - Chưa đề nghị TT" -> xem trên cổng';
               ui.log(`⚠ ${x.name}: ${x.upNote}`);
-            } else { x.upNote = 'Chưa thấy trên cổng -> chờ thêm rồi kiểm tra lại'; ui.log(`⏳ ${x.name}: ${x.upNote}`); }
+            } else { x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) -> chờ thêm rồi kiểm tra lại`; ui.log(`⏳ ${x.name}: ${x.upNote}`); }
           } catch (e) { ui.log(`❌ ${x.name}: ${e.message}`); }
           await saveQueue(q);
         }
