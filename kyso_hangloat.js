@@ -946,6 +946,7 @@
       info.hits.push({ page: kt.page, s: BK_ROLES.NV.anchor, x: cx - kt.w / 2, y: kt.y, w: kt.w, fallback: true });
       ctx.log('  BK: mẫu không có "NGƯỜI LẬP BẢNG KÊ" -> đặt chữ ký Nhân viên ở cột trái, cùng hàng Kế toán');
     }
+    const placed = {};
     for (const k of todo) {
       const role = BK_ROLES[k];
       const pages = info.hits.filter(h => h.s.toUpperCase().includes(role.anchor)).map(h => h.page);
@@ -967,7 +968,29 @@
         } catch (e) { ctx.log('    ' + e.message); }
       }
       if (!moved) throw new Error(`Không kéo được chữ ký "${role.label}" vào đúng vị trí`);
+      placed[k] = { page, left: t.left, top: t.top };
       ctx.log(`  BK: đặt chữ ký ${role.label} dưới "${role.anchor}" (trang ${page})`);
+    }
+    // Mỗi vai trò chỉ giữ ĐÚNG 1 khung (khung vừa đặt). Mạng rớt/trình ký treo rồi chạy lại, hoặc HIS tự thêm khung
+    // chậm do máy lag -> có thể dư khung cùng vai trò, bấm Hoàn tất sẽ ký 2 lần -> xóa khung dư trước khi hoàn tất.
+    await sleep(800);
+    for (const k of todo) {
+      const role = BK_ROLES[k], p = placed[k];
+      const atTarget = x => wrapperPage(x) === p.page
+        && Math.abs((parseFloat(x.style.left) || 0) - p.left) < 4 && Math.abs((parseFloat(x.style.top) || 0) - p.top) < 4;
+      for (let round = 0; round < 3; round++) {
+        const ws = roleWrappers(role);
+        const keep = ws.find(atTarget);
+        if (!keep) throw new Error(`Không còn khung chữ ký "${role.label}" ở đúng vị trí -> chưa ký, chạy lại sau`);
+        const extra = ws.filter(x => x !== keep);
+        if (!extra.length) break;
+        ctx.log(`  BK: ⚠ dư ${extra.length} khung chữ ký ${role.label} (do mạng chậm/trình ký treo) -> xóa, chỉ giữ 1`);
+        for (const x of extra) {
+          if (!await removeWrapper(x)) throw new Error(`Không xóa được khung chữ ký ${role.label} bị dư -> chưa ký để tránh ký 2 lần`);
+        }
+        await sleep(400);
+      }
+      if (roleWrappers(role).length !== 1) throw new Error(`Vẫn còn dư khung chữ ký ${role.label} -> chưa ký để tránh ký 2 lần`);
     }
 
     if (dryRun) {
@@ -1913,7 +1936,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.2)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.3)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
