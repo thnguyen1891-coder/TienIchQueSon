@@ -1,0 +1,359 @@
+// Tạo phiếu điều trị cho NGÀY KẾ TIẾP (ngày sau phiếu mới nhất) - trang Khám bệnh nội trú (khambenhnoitru)
+// Các bước giống thao tác tay trên HIS:
+//  1. Chọn BN -> bấm "Khám" -> HIS hỏi "Bệnh nhân đã được lập N phiếu trong ngày..." -> Tiếp tục
+//  2. Hộp "Xuất XML Checkin theo CV 130" -> Đóng
+//  3. Bấm "Lưu" (HIS tạo phiếu với ngày HÔM NAY)
+//  4. Chuột phải vào phiếu vừa tạo -> "Cập nhật ngày tạo phiếu điều trị" -> chọn ngày kế tiếp -> Cập nhật
+//     (HIS của đơn vị TẮT việc tự đổi ngày khi Lưu, nên phải đổi ngày bằng mục này)
+(() => {
+  'use strict';
+  if (window.__bhytTaoPdt) return;
+  window.__bhytTaoPdt = true;
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const $id = id => document.getElementById(id);
+  const norm = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toUpperCase();
+  const shown = el => !!el && el.isConnected && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+  let running = false, stop = false;
+
+  async function waitFor(fn, timeout, step = 150) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeout) {
+      if (stop) throw new Error('Đã dừng');
+      const v = fn();
+      if (v) return v;
+      await sleep(step);
+    }
+    return fn() || null;
+  }
+
+  // ---- Ngày ----
+  const parseDmy = s => { const m = /(\d{2})\/(\d{2})\/(\d{4})/.exec(String(s || '')); return m ? new Date(+m[3], +m[2] - 1, +m[1]) : null; };
+  const fmtDmy = d => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  const addDays = (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; };
+  const today = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()); };
+
+  // ---- Hộp thông báo của HIS (jAlert/jConfirm: #popup_container) ----
+  function popup() {
+    const c = $id('popup_container');
+    if (!shown(c)) return null;
+    return { text: ($id('popup_message')?.textContent || c.textContent || '').replace(/\s+/g, ' ').trim(), ok: $id('popup_ok'), cancel: $id('popup_cancel') };
+  }
+  async function closePopup(useOk = true) {
+    const p = popup();
+    if (!p) return '';
+    const b = useOk ? p.ok : (p.cancel || p.ok);
+    if (b) b.click();
+    await waitFor(() => !popup(), 3000, 100);
+    return p.text;
+  }
+
+  // ---- Danh sách bệnh nhân ----
+  function patientRows() {
+    const grid = $id('gbox_list_benhnhan');
+    if (!grid) return [];
+    const ths = Array.from(grid.querySelectorAll('.ui-jqgrid-htable tr.ui-jqgrid-labels th'));
+    const iName = ths.findIndex(th => /^Họ tên/i.test((th.textContent || '').trim()));
+    const iMa = ths.findIndex(th => /^Mã bệnh án/i.test((th.textContent || '').trim()));
+    return Array.from(grid.querySelectorAll('table.ui-jqgrid-btable tr.jqgrow'))
+      .filter(r => r.style.display !== 'none')
+      .map(r => {
+        const tds = r.querySelectorAll(':scope > td');
+        return { rowId: r.id, name: (tds[iName]?.textContent || '').trim(), ma: (tds[iMa]?.textContent || '').trim(), iName: Math.max(iName, 0) };
+      })
+      .filter(p => p.name);
+  }
+
+  // Tab bên trái ("Danh sách bệnh nhân" / "Phiếu điều trị") - nằm cùng khối với lưới bệnh nhân
+  function leftTab(text) {
+    const grid = $id('gbox_list_benhnhan');
+    for (let box = grid && grid.parentElement, i = 0; box && i < 6; box = box.parentElement, i++) {
+      const a = Array.from(box.querySelectorAll('a')).find(x => x.textContent.trim() === text && shown(x));
+      if (a) return a;
+    }
+    return null;
+  }
+
+  // ---- Phiếu điều trị của BN đang chọn (#list_phieudieutri) ----
+  const cell = (tr, col) => (tr.querySelector(`td[aria-describedby="list_phieudieutri_${col}"]`)?.textContent || '').trim();
+  const pdtRows = () => Array.from(document.querySelectorAll('#list_phieudieutri tr.jqgrow'))
+    .map(tr => ({ tr, ngay: cell(tr, 'NGAY_LAP'), stt: cell(tr, 'STT_DIEUTRI') }))
+    .filter(x => parseDmy(x.ngay));
+  const pdtSig = () => pdtRows().map(x => x.stt + '@' + x.ngay).join(',');
+  async function waitPdtStable() {
+    let sig = null, since = Date.now();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 8000) {
+      if (stop) throw new Error('Đã dừng');
+      const loading = shown($id('load_list_phieudieutri'));
+      const s = pdtSig();
+      if (s !== sig || loading) { sig = s; since = Date.now(); } else if (Date.now() - since >= 900) return;
+      await sleep(150);
+    }
+  }
+
+  async function selectPatient(p) {
+    const grid = $id('gbox_list_benhnhan');
+    const row = grid && grid.querySelector(`tr.jqgrow[id="${CSS.escape(p.rowId)}"]`);
+    if (!row) throw new Error('Không thấy dòng bệnh nhân trong danh sách (bấm ↻ Tải lại DS)');
+    if (!shown(row)) { const t = leftTab('Danh sách bệnh nhân'); if (t) { t.click(); await waitFor(() => shown(row), 3000, 100); } }
+    const before = pdtSig();
+    (row.querySelectorAll(':scope > td')[p.iName] || row).click();
+    const ok = await waitFor(() => norm($id('hoten')?.value) === norm(p.name), 15000, 100);
+    if (!ok) throw new Error(`Chọn BN nhưng ô Họ tên vẫn là "${$id('hoten')?.value || ''}"`);
+    // Chờ lưới phiếu điều trị nạp xong (đổi so với BN trước, hoặc đứng yên)
+    await waitFor(() => pdtSig() !== before, 4000, 150);
+    await waitPdtStable();
+  }
+
+  // ---- Tạo 1 phiếu (ngày hôm nay) bằng Khám + Lưu; trả về STT phiếu mới ----
+  async function createToday(log) {
+    const kham = $id('kham');
+    if (!kham || kham.disabled) throw new Error('Nút "Khám" đang khóa (BN đang ở chế độ sửa? bấm Hủy/Lưu trước)');
+    const oldStt = new Set(pdtRows().map(x => x.stt));
+    kham.click();
+    // Hỏi "đã được lập N phiếu trong ngày" -> Tiếp tục; thông báo khác -> dừng BN này
+    let checkinClosed = false;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 15000) {
+      if (stop) throw new Error('Đã dừng');
+      const p = popup();
+      if (p) {
+        if (/đã được lập \d+ phiếu trong ngày/i.test(p.text)) { log(`    HIS: "${p.text}" -> Tiếp tục`); await closePopup(true); continue; }
+        const t = await closePopup(false);
+        throw new Error(`HIS báo: ${t}`);
+      }
+      const dong = $id('dongDialogXmlCheckinBtn');
+      if (shown(dong)) { dong.click(); checkinClosed = true; await sleep(400); continue; }
+      // Đã vào chế độ khám: nút Lưu mở, Khám khóa, có số phiếu mới
+      const luu = $id('luu');
+      if (luu && !luu.disabled && kham.disabled && $id('solapphieu')?.value && Date.now() - t0 > 1500) {
+        // Hộp XML Checkin có thể hiện chậm -> chờ thêm chút rồi đóng
+        if (!checkinClosed) {
+          const d = await waitFor(() => shown($id('dongDialogXmlCheckinBtn')) && $id('dongDialogXmlCheckinBtn'), 2500, 150);
+          if (d) { d.click(); await sleep(400); }
+        }
+        break;
+      }
+      await sleep(150);
+    }
+    const luu = $id('luu');
+    const stt = String($id('solapphieu')?.value || '').trim();
+    if (!luu || luu.disabled || !stt) throw new Error('Bấm Khám nhưng HIS chưa mở phiếu mới (quá 15 giây)');
+    if (oldStt.has(stt)) throw new Error(`Số phiếu ${stt} đã có từ trước - không lưu để tránh ghi đè`);
+    luu.click();
+    const done = await waitFor(() => {
+      const p = popup();
+      if (p) return 'popup';
+      return luu.disabled && !kham.disabled ? 'ok' : null;
+    }, 15000, 150);
+    if (done === 'popup') { const t = await closePopup(true); if (!(luu.disabled && !kham.disabled)) throw new Error(`Lưu phiếu: HIS báo "${t}"`); }
+    else if (!done) throw new Error('Bấm Lưu nhưng quá 15 giây HIS chưa lưu xong');
+    await waitPdtStable();
+    if (!pdtRows().some(x => x.stt === stt)) {
+      await sleep(1500); await waitPdtStable();
+      if (!pdtRows().some(x => x.stt === stt)) throw new Error(`Đã lưu nhưng không thấy phiếu ${stt} trong danh sách phiếu`);
+    }
+    return stt;
+  }
+
+  // ---- Đổi ngày tạo phiếu: chuột phải -> "Cập nhật ngày tạo phiếu điều trị" ----
+  async function setPdtDate(stt, ngay) {
+    const tab = leftTab('Phiếu điều trị');
+    if (tab) { tab.click(); await sleep(600); }
+    const x = pdtRows().find(r => r.stt === stt);
+    if (!x) throw new Error(`Không thấy phiếu ${stt}`);
+    const td = x.tr.querySelector('td[aria-describedby="list_phieudieutri_NGAY_LAP"]') || x.tr.cells[0];
+    try { x.tr.scrollIntoView({ block: 'center' }); } catch (_) {}
+    await sleep(200);
+    const r = td.getBoundingClientRect();
+    const opt = { bubbles: true, cancelable: true, view: window, button: 2, buttons: 2, clientX: r.left + 5, clientY: r.top + 5 };
+    td.dispatchEvent(new MouseEvent('mousedown', opt));
+    td.dispatchEvent(new MouseEvent('mouseup', opt));
+    td.dispatchEvent(new MouseEvent('contextmenu', opt));
+    const item = await waitFor(() => Array.from(document.querySelectorAll('li, span'))
+      .find(e => e.textContent.trim() === 'Cập nhật ngày tạo phiếu điều trị' && shown(e)), 3000, 100);
+    if (!item) throw new Error('Không mở được menu chuột phải của phiếu');
+    const li = item.closest('li') || item;
+    ['mouseenter', 'mouseover', 'mousedown', 'mouseup', 'click'].forEach(t => li.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window, button: 0 })));
+    // Có thể HIS báo "Phiếu điều trị đã được dự trù thuốc"
+    const dlg = await waitFor(() => (popup() && 'popup') || (shown($id('capnhatngaytaophieu')) && 'dlg'), 4000, 100);
+    if (dlg === 'popup') throw new Error('HIS báo: ' + await closePopup(true));
+    if (!dlg) throw new Error('Không mở được hộp "Cập nhật ngày tạo phiếu điều trị"');
+    const cur = $id('ngaylap_dt')?.value || '';
+    if (cur && cur !== x.ngay) throw new Error(`Hộp cập nhật đang hiện ngày lập ${cur}, khác phiếu ${stt} (${x.ngay}) -> dừng`);
+    const inp = $id('ngaycapnhat_dt');
+    inp.value = ngay;
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+    // Đóng lịch chọn ngày (nếu đang mở) cho khỏi che
+    const dp = $id('ui-datepicker-div'); if (shown(dp)) dp.style.display = 'none';
+    $id('capnhatngaytaophieu').click();
+    const p = await waitFor(() => popup(), 10000, 150);
+    if (!p) throw new Error('Bấm Cập nhật nhưng HIS không trả lời');
+    if (/Ngày phiếu điều trị < ngày nhập viện/i.test(p.text)) { await closePopup(false); throw new Error('Ngày mới nhỏ hơn ngày nhập viện -> không đổi'); }
+    const t = await closePopup(true);
+    if (!/thành công/i.test(t)) throw new Error('HIS báo: ' + t);
+    // Đóng hộp cập nhật nếu còn mở
+    const box = $id('capnhatngaytaophieu').closest('.ui-dialog');
+    const cl = box && box.querySelector('.ui-dialog-titlebar-close');
+    if (cl && shown(box)) cl.click();
+    await sleep(800); await waitPdtStable();
+    const after = pdtRows().find(r => r.stt === stt);
+    if (!after || after.ngay !== ngay) throw new Error(`HIS báo thành công nhưng phiếu ${stt} vẫn ghi ngày ${after ? after.ngay : '?'}`);
+  }
+
+  // ---- 1 bệnh nhân ----
+  async function processPatient(p, n, dry, log, maxD) {
+    await selectPatient(p);
+    const rows = pdtRows();
+    if (!rows.length) return { st: 'skip', note: 'Chưa có phiếu điều trị nào -> tạo tay phiếu đầu tiên' };
+    const last = rows.map(x => parseDmy(x.ngay)).reduce((a, b) => (b > a ? b : a));
+    const plan = Array.from({ length: n }, (_, i) => addDays(last, i + 1)).filter(d => !maxD || d <= maxD).map(fmtDmy);
+    if (!plan.length) return { st: 'skip', note: `Phiếu mới nhất đã tới ${fmtDmy(last)} (giới hạn ${fmtDmy(maxD)}) -> không tạo thêm` };
+    log(`  Phiếu mới nhất: ${fmtDmy(last)} -> cần tạo: ${plan.join(', ')}`);
+    if (dry) return { st: 'dry', note: `Sẽ tạo phiếu ngày ${plan.join(', ')}` };
+    const made = [];
+    for (const ngay of plan) {
+      if (stop) break;
+      // Kiểm tra lại: ngày này đã có phiếu (VD người khác vừa tạo) thì bỏ qua
+      if (pdtRows().some(x => x.ngay === ngay)) { log(`  ⏭ Ngày ${ngay} đã có phiếu`); continue; }
+      const stt = await createToday(log);
+      log(`    Đã tạo phiếu số ${stt} (ngày hôm nay) -> đổi sang ${ngay}`);
+      try { await setPdtDate(stt, ngay); }
+      catch (e) { throw new Error(`Phiếu ${stt} đã tạo nhưng CHƯA đổi được sang ngày ${ngay}: ${e.message} -> sửa tay (chuột phải phiếu -> Cập nhật ngày tạo phiếu điều trị)`); }
+      made.push(`${ngay} (phiếu ${stt})`);
+      log(`  ✅ Phiếu ${stt}: ngày ${ngay}`);
+    }
+    return { st: made.length ? 'ok' : 'skip', note: made.length ? `Đã tạo ${made.join(', ')}` : 'Không cần tạo' };
+  }
+
+  // ---- Giao diện ----
+  function buildUi() {
+    if ($id('bhyt-tpdt-launch')) return;
+    const launch = document.createElement('button');
+    launch.id = 'bhyt-tpdt-launch';
+    launch.type = 'button';
+    launch.textContent = '📝 Tạo PĐT ngày sau';
+    launch.title = 'Tạo phiếu điều trị cho ngày kế tiếp (sau phiếu mới nhất) của các bệnh nhân được chọn';
+    document.body.appendChild(launch);
+
+    const panel = document.createElement('div');
+    panel.id = 'bhyt-tpdt-panel';
+    panel.innerHTML = `
+      <div class="tp-head"><b>Tạo phiếu điều trị ngày kế tiếp</b><span class="tp-x" title="Đóng">✕</span></div>
+      <div class="tp-opt">Mỗi BN tạo thêm <select class="tp-n">${[1, 2, 3, 4, 5, 6, 7].map(i => `<option value="${i}">${i}</option>`).join('')}</select> ngày
+        (tính từ <b>sau phiếu mới nhất</b>). Không tạo quá ngày <input type="date" class="tp-max"></div>
+      <div class="tp-bar"><label><input type="checkbox" class="tp-all"> Chọn tất cả</label><span class="tp-count"></span><button type="button" class="tp-reload">↻ Tải lại DS</button></div>
+      <div class="tp-list"></div>
+      <div class="tp-actions">
+        <button type="button" class="tp-dry" title="Chọn từng BN, xem phiếu mới nhất và ngày sẽ tạo - KHÔNG tạo">Xem trước</button>
+        <button type="button" class="tp-go">Tạo phiếu</button>
+        <button type="button" class="tp-stop" disabled>Dừng</button>
+      </div>
+      <div class="tp-status"></div>
+      <div class="tp-log"></div>`;
+    document.body.appendChild(panel);
+    const $ = s => panel.querySelector(s);
+    const mx = addDays(today(), 7);
+    $('.tp-max').value = `${mx.getFullYear()}-${String(mx.getMonth() + 1).padStart(2, '0')}-${String(mx.getDate()).padStart(2, '0')}`;
+
+    let patients = [];
+    const render = () => {
+      patients = patientRows();
+      $('.tp-list').innerHTML = patients.length ? '' : '<div style="color:#888;padding:6px 0">Chưa có BN (chọn "ĐT có giường" / "ĐT không giường" trên HIS rồi bấm ↻)</div>';
+      patients.forEach((p, i) => {
+        const lb = document.createElement('label');
+        lb.innerHTML = `<input type="checkbox" data-i="${i}"> <span>${p.ma.replace(/</g, '&lt;')}</span> ${p.name.replace(/</g, '&lt;')}`;
+        $('.tp-list').appendChild(lb);
+      });
+      $('.tp-all').checked = false; count();
+    };
+    const checked = () => Array.from(panel.querySelectorAll('.tp-list input:checked')).map(c => patients[+c.dataset.i]).filter(Boolean);
+    const count = () => { $('.tp-count').textContent = `${checked().length}/${patients.length} BN`; };
+    const log = m => { const d = document.createElement('div'); d.textContent = m; $('.tp-log').appendChild(d); $('.tp-log').scrollTop = 1e9; };
+    const status = m => { $('.tp-status').textContent = m; };
+    const busy = on => { $('.tp-go').disabled = on; $('.tp-dry').disabled = on; $('.tp-reload').disabled = on; $('.tp-stop').disabled = !on; };
+
+    launch.addEventListener('click', () => {
+      const open = panel.style.display === 'flex';
+      panel.style.display = open ? 'none' : 'flex';
+      if (!open && !running) render();
+    });
+    $('.tp-x').addEventListener('click', () => { panel.style.display = 'none'; });
+    $('.tp-reload').addEventListener('click', render);
+    $('.tp-all').addEventListener('change', e => { panel.querySelectorAll('.tp-list input').forEach(c => { c.checked = e.target.checked; }); count(); });
+    $('.tp-list').addEventListener('change', count);
+    $('.tp-stop').addEventListener('click', () => { stop = true; status('Đang dừng sau bước hiện tại...'); });
+
+    const run = async dry => {
+      if (running) return;
+      const list = checked();
+      if (!list.length) { alert('Chọn ít nhất 1 bệnh nhân.'); return; }
+      const n = +$('.tp-n').value || 1;
+      const maxD = $('.tp-max').value ? new Date($('.tp-max').value + 'T00:00:00') : null;
+      if (!dry && !confirm(`Tạo phiếu điều trị cho ${n} ngày kế tiếp (sau phiếu mới nhất) của ${list.length} bệnh nhân?` +
+        (maxD ? `\nKhông tạo phiếu sau ngày ${fmtDmy(maxD)}.` : '') +
+        '\n\nMỗi phiếu: Khám -> Tiếp tục -> Đóng XML Checkin -> Lưu -> Cập nhật ngày tạo phiếu.')) return;
+      running = true; stop = false; busy(true); $('.tp-log').innerHTML = '';
+      const sum = { ok: 0, skip: 0, err: 0, failed: [] };
+      try {
+        for (let i = 0; i < list.length; i++) {
+          if (stop) { log('⛔ Đã dừng.'); break; }
+          const p = list[i];
+          status(`${dry ? 'Xem trước' : 'Đang tạo'} ${i + 1}/${list.length}: ${p.name}`);
+          log(`${i + 1}. ${p.name} (${p.ma})`);
+          try {
+            const r = await processPatient(p, n, dry, log, maxD);
+            log(`  ${r.st === 'ok' ? '✅' : r.st === 'dry' ? '🔎' : '⏭'} ${r.note}`);
+            if (r.st === 'ok') sum.ok++; else sum.skip++;
+          } catch (e) {
+            sum.err++; sum.failed.push(`${p.name}: ${e.message}`);
+            log(`  ❌ ${e.message}`);
+            if (e.message === 'Đã dừng') break;
+            // Còn hộp thông báo / phiếu đang mở chế độ khám -> không chạy tiếp để tránh lưu nhầm
+            await closePopup(true).catch(() => {});
+            if ($id('luu') && !$id('luu').disabled) { log('  ⛔ Phiếu đang ở chế độ Khám/Lưu dở dang -> dừng để bạn kiểm tra.'); break; }
+          }
+        }
+        log(`—— ${dry ? 'Xem trước' : 'Kết quả'}: ✅ ${sum.ok} | ⏭ ${sum.skip} | ❌ ${sum.err}`);
+        sum.failed.forEach(f => log('  ❌ ' + f));
+      } finally { running = false; busy(false); status(''); }
+    };
+    $('.tp-dry').addEventListener('click', () => run(true));
+    $('.tp-go').addEventListener('click', () => run(false));
+  }
+
+  const style = document.createElement('style');
+  style.textContent = `
+    #bhyt-tpdt-launch { position: fixed; left: 280px; bottom: 12px; z-index: 2147483000; padding: 6px 12px; font: bold 12px Arial;
+      color: #fff; background: #6a1b9a; border: 1px solid #4a148c; border-radius: 4px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+    #bhyt-tpdt-panel { display: none; flex-direction: column; position: fixed; left: 12px; bottom: 48px; z-index: 2147483000;
+      width: 440px; max-width: calc(100vw - 24px); max-height: calc(100vh - 60px); box-sizing: border-box; background: #fff;
+      border: 1px solid #6a1b9a; border-radius: 6px; font: 12px Arial; color: #222; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+    #bhyt-tpdt-panel > * { flex-shrink: 0; }
+    #bhyt-tpdt-panel .tp-head { display: flex; justify-content: space-between; padding: 6px 10px; background: #6a1b9a; color: #fff; border-radius: 5px 5px 0 0; }
+    #bhyt-tpdt-panel .tp-x { cursor: pointer; }
+    #bhyt-tpdt-panel .tp-opt { padding: 6px 10px; line-height: 1.8; border-bottom: 1px solid #ddd; color: #4a148c; }
+    #bhyt-tpdt-panel .tp-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #f6f0fa; }
+    #bhyt-tpdt-panel .tp-count { flex: 1; color: #555; }
+    #bhyt-tpdt-panel .tp-list { flex-shrink: 1; overflow: auto; max-height: 38vh; min-height: 80px; padding: 4px 10px; border-bottom: 1px solid #ddd; }
+    #bhyt-tpdt-panel .tp-list label { display: block; padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #bhyt-tpdt-panel .tp-list span { display: inline-block; min-width: 72px; color: #666; }
+    #bhyt-tpdt-panel .tp-actions { display: flex; gap: 6px; padding: 6px 10px; }
+    #bhyt-tpdt-panel button { padding: 3px 8px; font: bold 12px Arial; cursor: pointer; border-radius: 3px; border: 1px solid #999; background: #f5f5f5; }
+    #bhyt-tpdt-panel .tp-go { background: #6a1b9a; color: #fff; border-color: #4a148c; }
+    #bhyt-tpdt-panel .tp-stop { background: #c62828; color: #fff; border-color: #8e0000; }
+    #bhyt-tpdt-panel button:disabled { opacity: .5; cursor: default; }
+    #bhyt-tpdt-panel .tp-status { padding: 4px 10px; font-weight: bold; color: #4a148c; border-top: 1px solid #ddd; }
+    #bhyt-tpdt-panel .tp-status:empty { display: none; }
+    #bhyt-tpdt-panel .tp-log { overflow: auto; min-height: 90px; max-height: 30vh; margin: 0 10px 8px; padding: 6px 8px; white-space: pre-wrap;
+      word-break: break-word; font: 12.5px/1.45 Consolas, monospace; background: #faf7fc; border: 1px solid #e3d7ec; border-radius: 4px; }
+    #bhyt-tpdt-panel .tp-log:empty { display: none; }
+  `;
+  document.documentElement.appendChild(style);
+
+  const init = () => { if ($id('gbox_list_benhnhan') && $id('kham')) buildUi(); };
+  init();
+  const iv = setInterval(() => { init(); if ($id('bhyt-tpdt-launch')) clearInterval(iv); }, 1500);
+})();
