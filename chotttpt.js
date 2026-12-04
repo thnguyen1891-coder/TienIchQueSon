@@ -382,7 +382,7 @@
         }
         if (!best) continue;
         for (const [s, mem] of best.pl) mem.forEach(x => {
-          Object.assign(x, { p: pid, may: may ? may.id : '0', bd: s, kt: s + r.dur, warn: may ? '' : `Không có máy loại ${r.may.join('/')} -> để trống` });
+          Object.assign(x, { p: pid, may: may ? may.id : '0', bd: s, kt: s + r.dur, warn: may || !(r.may || []).length ? '' : `Không có máy loại ${r.may.join('/')} -> để trống` });
           pend.splice(pend.indexOf(x), 1);
           busy.addJob({ bn: x.j.bn, p: pid, may: x.may, bd: s, kt: s + r.dur }, r, mays);
         });
@@ -408,7 +408,7 @@
       if (r && !r.ngoaiGio && !inHours(x.bd, x.kt)) add(x, 'ngoài giờ hành chính');
       if (x.p && !(r && r.chung)) {
         const hit = ((day.yl && day.yl.get(String(x.p))) || []).filter(y => y.bn !== String(x.j.bn.STT_BENHAN) && y.m > x.bd && y.m < x.kt);
-        if (hit.length) add(x, `${shortName(x.p)} ra y lệnh lúc ${hit.map(y => hm(Math.floor(y.m))).join(', ')} (${hit[0].what.trim()}) trong lúc làm - CHECKXML PT-004`);
+        if (hit.length) add(x, `${shortName(x.p)} ra y lệnh ${hit.length} lần lúc ${[...new Set(hit.map(y => Math.floor(y.m)))].sort((a, b) => a - b).map(hm).join(', ')} (vd: ${hit[0].what.trim()}) trong lúc làm - CHECKXML PT-004`);
       }
       const tg = toMin((cfg.tuGio || {})[x.p]);
       if (!x.old && tg != null && x.bd < tg && !(r && r.chung)) add(x, `${shortName(x.p)} làm thủ thuật từ ${hm(tg)}`);
