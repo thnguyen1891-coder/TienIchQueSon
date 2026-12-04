@@ -635,7 +635,7 @@
         <button type="button" class="ct-load">Tải DS</button> <button type="button" class="ct-cfgbtn" title="Nhóm người làm, số phút, máy">⚙ Cấu hình</button>
         <div class="ct-staff"></div></div>
       <div class="ct-cfg"></div>
-      <div class="ct-bar"><label><input type="checkbox" class="ct-all"> Chọn tất cả</label> <input class="ct-find" placeholder="Lọc tên BN / dịch vụ"><span class="ct-count"></span></div>
+      <div class="ct-bar"><label><input type="checkbox" class="ct-all"> Chọn tất cả</label> <label title="Hiện các ca ĐÃ chốt trong ngày (chỉ xem, không sửa) - ca có lỗi hiện dòng đỏ"><input type="checkbox" class="ct-showdone"> Hiện ca đã chốt</label> <input class="ct-find" placeholder="Lọc tên BN / dịch vụ"><span class="ct-count"></span></div>
       <div class="ct-list"></div>
       <div class="ct-mayrpt"></div>
       <div class="ct-actions">
@@ -801,18 +801,44 @@
     };
     const inKhoa = x => { const k = $('.ct-khoa').value; return !k || x.j.bn.TENKHOA === k; };
     const filtered = () => { const q = low($('.ct-find').value.trim()); return plan.map((x, i) => [x, i]).filter(([x]) => inKhoa(x) && (!q || low(x.j.bn.TENBENHNHAN + ' ' + x.j.ten).includes(q))); };
+    // Ca ĐÃ chốt (chỉ xem): lọc theo khoa + ô tìm, sắp theo giờ BĐ
+    const showDone = () => $('.ct-showdone').checked;
+    const doneList = () => {
+      if (!day || !showDone()) return [];
+      const q = low($('.ct-find').value.trim());
+      return day.done.map((j, k) => [j, k]).filter(([j]) => inKhoa({ j }) && (!q || low(j.bn.TENBENHNHAN + ' ' + j.ten).includes(q)))
+        .sort((a, b) => (a[0].bd ?? 1e9) - (b[0].bd ?? 1e9) || String(a[0].bn.TENBENHNHAN).localeCompare(String(b[0].bn.TENBENHNHAN), 'vi'));
+    };
+    const mayTen = id => (id && id !== '0') ? ((mayList().find(m => m.id === String(id)) || {}).ten || String(id)) : '-';
+    const fmtDone = (j, k) => `<tr class="ct-done" data-d="${k}"><td title="Đã chốt">✔</td>
+        <td class="ct-bn" title="${esc(j.bn.MABENHNHAN)} · ${esc(j.bn.TENKHOA)}">${esc(j.bn.TENBENHNHAN)}</td><td>${esc(j.ten)}</td>
+        <td class="ct-cd">${esc(String(j.cdTxt).slice(11, 16))}</td><td title="${esc(staffName(j.p))}">${esc(j.p ? shortName(j.p) : '?')}</td>
+        <td>${esc(mayTen(j.may))}</td><td>${j.bd != null ? hm(Math.floor(j.bd)) : '?'} - ${j.kt != null ? hm(Math.floor(j.kt)) : '?'}</td>
+        </tr><tr class="ct-msg" data-dm="${k}"><td></td><td colspan="6"></td></tr>`;
+    // lỗi của ca đã chốt (validate tạo đối tượng riêng cho ca cũ -> tra theo dịch vụ j)
+    const doneIssues = iss => { const m = new Map(); for (const [x, v] of iss) if (x.old) m.set(x.j, v); return m; };
     const renderList = () => {
       if (!day) { $('.ct-list').innerHTML = '<div class="ct-muted">Chọn ngày rồi bấm "Tải DS".</div>'; return; }
-      const rows = filtered();
-      $('.ct-list').innerHTML = rows.length ? `<table class="ct-tb"><tr><th></th><th>Bệnh nhân</th><th>Dịch vụ</th><th>Chỉ định</th><th>Người làm</th><th>Máy</th><th>BĐ - KT</th></tr>${rows.map(([x, i]) => fmtRow(x, i)).join('')}</table>`
-        : '<div class="ct-muted">Không có dịch vụ chưa chốt.</div>';
+      const rows = filtered(), dn = doneList();
+      $('.ct-list').innerHTML = rows.length || dn.length ? `<table class="ct-tb"><tr><th></th><th>Bệnh nhân</th><th>Dịch vụ</th><th>Chỉ định</th><th>Người làm</th><th>Máy</th><th>BĐ - KT</th></tr>
+        ${rows.length ? rows.map(([x, i]) => fmtRow(x, i)).join('') : '<tr><td></td><td colspan="6" class="ct-muted">Không có dịch vụ chưa chốt.</td></tr>'}
+        ${dn.length ? `<tr class="ct-sec"><td colspan="7">✔ Đã chốt: ${dn.length} dịch vụ (chỉ xem)</td></tr>${dn.map(([j, k]) => fmtDone(j, k)).join('')}` : ''}</table>`
+        : `<div class="ct-muted">Không có dịch vụ chưa chốt.${day.done.length && !showDone() ? ' Tick "Hiện ca đã chốt" để xem lại ' + day.done.length + ' ca đã chốt.' : ''}</div>`;
       showIssues(); count();
-      $('.ct-xls').disabled = !plan.some(x => x.ck && (x.bd != null || x.err));
+      $('.ct-xls').disabled = !plan.some(x => x.ck && (x.bd != null || x.err)) && !dn.length;
     };
     const showIssues = () => {
       if (!day) return;
       const iss = validate(plan.filter(x => x.ck && x.bd != null), day);
+      const di = doneIssues(iss);
       panel.querySelectorAll('.ct-msg').forEach(tr => {
+        if (tr.dataset.dm != null) {
+          const m = [...new Set(di.get(day.done[+tr.dataset.dm]) || [])];
+          tr.cells[1].textContent = m.join(' · ');
+          tr.style.display = m.length ? '' : 'none';
+          tr.previousElementSibling.classList.toggle('bad', !!m.length);
+          return;
+        }
         const x = plan[+tr.dataset.m]; const m = [x.err, x.warn, ...(iss.get(x) || [])].filter(Boolean);
         tr.cells[1].textContent = m.join(' · ');
         tr.style.display = m.length ? '' : 'none';
@@ -822,6 +848,7 @@
     };
     const count = () => { const c = plan.filter(x => x.ck).length; $('.ct-count').textContent = day ? `${c}/${plan.length} dịch vụ chưa chốt · ${day.done.length} đã chốt` : ''; };
     $('.ct-find').addEventListener('input', renderList);
+    $('.ct-showdone').addEventListener('change', renderList);
     $('.ct-all').addEventListener('change', e => { const vis = new Set(filtered().map(([, i]) => i)); plan.forEach((x, i) => { if (vis.has(i)) x.ck = e.target.checked; }); renderList(); disarm(); });
     $('.ct-list').addEventListener('change', e => {
       const tr = e.target.closest('tr[data-i]'); if (!tr) return;
@@ -961,18 +988,21 @@
 
     // Xuất lịch đã xếp ra Excel: sheet "Lịch" theo giờ BĐ, sheet "Theo người" để phát cho từng người
     $('.ct-xls').addEventListener('click', () => {
-      const list = plan.filter(x => x.ck && (x.bd != null || x.err));
-      if (!list.length) { status('Bấm "Xếp lịch" trước.'); return; }
+      // lịch đang xếp + (nếu tick "Hiện ca đã chốt") các ca đã chốt
+      const list = [...plan.filter(x => x.ck && (x.bd != null || x.err)),
+        ...doneList().map(([j]) => ({ j, p: j.p, may: j.may, bd: j.bd != null ? Math.floor(j.bd) : null, kt: j.kt != null ? Math.floor(j.kt) : null, done: true }))];
+      if (!list.length) { status('Bấm "Xếp lịch" trước (hoặc tick "Hiện ca đã chốt").'); return; }
       const iss = showIssues() || new Map();
+      const di = doneIssues(iss);
       const mays = mayList();
       const row = x => {
         const j = x.j;
-        const note = [x.err, x.warn, ...new Set(iss.get(x) || [])].filter(Boolean).join('; ');
-        return [j.bn.MABENHNHAN || '', j.bn.TENBENHNHAN || '', j.bn.TENKHOA || '', j.ten || '', String(j.cdTxt || '').slice(11, 16),
-          x.p ? staffName(x.p) : '', (x.may && x.may !== '0') ? ((mays.find(m => m.id === x.may) || {}).ten || x.may) : '',
+        const note = [x.err, x.warn, ...new Set((x.done ? di.get(j) : iss.get(x)) || [])].filter(Boolean).join('; ');
+        return [x.done ? 'Đã chốt' : 'Đang xếp', j.bn.MABENHNHAN || '', j.bn.TENBENHNHAN || '', j.bn.TENKHOA || '', j.ten || '', String(j.cdTxt || '').slice(11, 16),
+          x.p ? staffName(x.p) : '', (x.may && x.may !== '0') ? ((mays.find(m => m.id === String(x.may)) || {}).ten || x.may) : '',
           x.bd != null ? hm(x.bd) : '', x.kt != null ? hm(x.kt) : '', x.bd != null && x.kt != null ? x.kt - x.bd : '', note];
       };
-      const head = ['STT', 'Mã BN', 'Bệnh nhân', 'Khoa', 'Dịch vụ', 'Giờ chỉ định', 'Người làm', 'Máy', 'Bắt đầu', 'Kết thúc', 'Số phút', 'Ghi chú'];
+      const head = ['STT', 'Trạng thái', 'Mã BN', 'Bệnh nhân', 'Khoa', 'Dịch vụ', 'Giờ chỉ định', 'Người làm', 'Máy', 'Bắt đầu', 'Kết thúc', 'Số phút', 'Ghi chú'];
       const byTime = [...list].sort((a, b) => (a.bd ?? 1e9) - (b.bd ?? 1e9) || String(a.j.bn.TENBENHNHAN).localeCompare(String(b.j.bn.TENBENHNHAN), 'vi'));
       const byPerson = [...list].sort((a, b) => (!a.p - !b.p) || String(a.p ? staffName(a.p) : '').localeCompare(String(b.p ? staffName(b.p) : ''), 'vi') || (a.bd ?? 1e9) - (b.bd ?? 1e9));
       const aoa = arr => [[`LỊCH THỦ THUẬT NGÀY ${day.dmy}`], [], head, ...arr.map((x, i) => [i + 1, ...row(x)])];
@@ -981,7 +1011,7 @@
       const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
       if (lib && lib.utils && lib.write) {
         const wb = lib.utils.book_new();
-        const cols = [5, 12, 24, 22, 34, 9, 24, 18, 8, 8, 7, 50].map(wch => ({ wch }));
+        const cols = [5, 10, 12, 24, 22, 34, 9, 24, 18, 8, 8, 7, 50].map(wch => ({ wch }));
         for (const [name, arr] of [['Lịch', byTime], ['Theo người', byPerson]]) {
           const ws = lib.utils.aoa_to_sheet(aoa(arr));
           ws['!cols'] = cols; ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: head.length - 1 } }];
@@ -1091,6 +1121,9 @@
     #bhyt-ttpt-panel .ct-tb td { padding: 1px 3px; border-bottom: 1px solid #f0f0f0; white-space: nowrap; }
     #bhyt-ttpt-panel .ct-tb td.ct-bn { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
     #bhyt-ttpt-panel .ct-tb tr.bad td { background: #ffebee; }
+    #bhyt-ttpt-panel .ct-tb tr.ct-done td { color: #607d8b; }
+    #bhyt-ttpt-panel .ct-tb tr.ct-done td:first-child { color: #2e7d32; }
+    #bhyt-ttpt-panel .ct-tb tr.ct-sec td { background: #e8f5e9; color: #2e7d32; font-weight: bold; padding: 3px; }
     #bhyt-ttpt-panel .ct-tb tr.ct-msg td { color: #c62828; font-size: 11px; white-space: normal; border-bottom: 1px solid #eee; }
     #bhyt-ttpt-panel .ct-tb select { font: 12px Arial; max-width: 130px; }
     #bhyt-ttpt-panel .ct-bd { width: 42px; font: 12px Arial; }
