@@ -413,7 +413,7 @@
     const launch = document.createElement('button');
     launch.id = 'bhyt-tpdt-launch';
     launch.type = 'button';
-    launch.textContent = '📝 Tạo PĐT ngày sau';
+    launch.textContent = '📝 Tạo Phiếu điều trị';
     launch.title = 'Tạo phiếu điều trị cho ngày kế tiếp (sau phiếu mới nhất) của các bệnh nhân được chọn';
     document.body.appendChild(launch);
 
