@@ -5,6 +5,8 @@
 //  3. Bấm "Lưu" (HIS tạo phiếu với ngày HÔM NAY)
 //  4. Chuột phải vào phiếu vừa tạo -> "Cập nhật ngày tạo phiếu điều trị" -> chọn ngày kế tiếp -> Cập nhật
 //     (HIS của đơn vị TẮT việc tự đổi ngày khi Lưu, nên phải đổi ngày bằng mục này)
+//  5. (tùy chọn) Chọn phiếu mới -> Sửa -> chép Y lệnh của phiếu ngày trước; Ngày giờ lập = ngày phiếu + GIỜ của phiếu trước
+//     -> Toa thuốc: Dùng toa cũ -> chọn phiếu trước -> Load toa cũ -> Vật tư y tế: Dùng toa cũ -> ... -> Lưu
 (() => {
   'use strict';
   if (window.__bhytTaoPdt) return;
@@ -203,8 +205,114 @@
     if (!after || after.ngay !== ngay) throw new Error(`HIS báo thành công nhưng phiếu ${stt} vẫn ghi ngày ${after ? after.ngay : '?'}`);
   }
 
+  // ---- Chép từ phiếu trước: Sửa -> y lệnh + giờ lập -> Dùng toa cũ (thuốc, vật tư) -> Lưu ----
+  // Phiếu nguồn = phiếu có ngày gần nhất TRƯỚC ngày mới (ưu tiên phiếu có y lệnh, số phiếu lớn nhất)
+  function sourceFor(ngay) {
+    const d = parseDmy(ngay);
+    const cand = pdtRows().filter(x => parseDmy(x.ngay) < d);
+    if (!cand.length) return null;
+    const best = cand.map(x => parseDmy(x.ngay)).reduce((a, b) => (b > a ? b : a));
+    const same = cand.filter(x => +parseDmy(x.ngay) === +best).map(x => ({ ...x, ylenh: cellRaw(x.tr, 'TDT_YLENH'), gio: (cell(x.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}:\d{2}/) || [''])[0] }));
+    same.sort((a, b) => (!!b.ylenh.trim() - !!a.ylenh.trim()) || (+b.stt - +a.stt));
+    return same[0];
+  }
+  const cellRaw = (tr, col) => tr.querySelector(`td[aria-describedby="list_phieudieutri_${col}"]`)?.textContent || '';
+
+  async function pickPdt(stt) {
+    const tab = leftTab('Phiếu điều trị');
+    if (tab) { tab.click(); await sleep(500); }
+    const x = pdtRows().find(r => r.stt === stt);
+    if (!x) throw new Error(`Không thấy phiếu ${stt}`);
+    const td = Array.from(x.tr.cells).find(shown) || x.tr.cells[0];
+    try { x.tr.scrollIntoView({ block: 'center' }); } catch (_) {}
+    td.click();
+    if (!await waitFor(() => String($id('solapphieu')?.value || '').trim() === stt, 10000, 150)) throw new Error(`Chọn phiếu ${stt} nhưng HIS chưa nạp`);
+    await sleep(1200); // chờ HIS nạp toa thuốc / vật tư của phiếu
+  }
+
+  // Bấm tab dưới (Toa thuốc / Vật tư y tế) chứa nút `btnId`
+  function openBottomTab(text) {
+    const a = Array.from(document.querySelectorAll('a')).find(x => x.textContent.trim() === text && shown(x) && x.closest('ul'));
+    if (a) a.click();
+  }
+
+  // Dùng toa cũ: mở hộp, chọn đúng phiếu nguồn, Load toa cũ. Trả về số dòng đã chép (0 = phiếu nguồn không có)
+  async function dungToaCu(btnId, tabText, gridId, src, label, log) {
+    openBottomTab(tabText);
+    await sleep(400);
+    const btn = $id(btnId);
+    if (!btn || btn.disabled) throw new Error(`Nút "Dùng toa cũ" (${label}) đang khóa`);
+    const have = document.querySelectorAll(`#${gridId} tr.jqgrow`).length;
+    if (have) { log(`    ${label}: phiếu mới đã có ${have} dòng -> không chép thêm (tránh trùng)`); return have; }
+    btn.click();
+    const load = await waitFor(() => (popup() && 'popup') || (shown($id('bt_loadtoacu_tc')) && 'dlg'), 8000, 150);
+    if (load === 'popup') throw new Error(`${label}: HIS báo "${await closePopup(true)}"`);
+    if (!load) throw new Error(`${label}: không mở được hộp "Dùng toa cũ"`);
+    await waitFor(() => document.querySelectorAll('#list_ngaykham_tc tr.jqgrow').length, 6000, 150);
+    const row = Array.from(document.querySelectorAll('#list_ngaykham_tc tr.jqgrow'))
+      .find(r => (r.querySelector('td[aria-describedby="list_ngaykham_tc_STT_DIEUTRI"]')?.textContent || '').trim() === src.stt);
+    if (!row) { $id('bt_dong_tc').click(); throw new Error(`${label}: hộp Dùng toa cũ không có phiếu ${src.stt}`); }
+    if (row.getAttribute('aria-selected') !== 'true') {
+      (Array.from(row.cells).find(shown) || row.cells[0]).click();
+      await waitFor(() => row.getAttribute('aria-selected') === 'true', 3000, 100);
+    }
+    // Chờ bảng thuốc của phiếu nguồn nạp xong (đứng yên)
+    let n = -1, since = Date.now();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 5000) {
+      const k = document.querySelectorAll('#list_thuocbhyt_tc tr.jqgrow').length;
+      if (k !== n) { n = k; since = Date.now(); } else if (Date.now() - since > 1000) break;
+      await sleep(150);
+    }
+    if (!n) { $id('bt_dong_tc').click(); await sleep(400); log(`    ${label}: phiếu ${src.ngay} không có -> bỏ qua`); return 0; }
+    $id('bt_loadtoacu_tc').click();
+    const msgs = [];
+    const done = await waitFor(() => {
+      const p = popup();
+      if (p) { msgs.push(p.text); const b = p.ok; if (b) b.click(); return null; }
+      return !shown($id('bt_loadtoacu_tc')) && document.querySelectorAll(`#${gridId} tr.jqgrow`).length ? 'ok' : null;
+    }, 15000, 200);
+    if (shown($id('bt_loadtoacu_tc'))) { $id('bt_dong_tc').click(); await sleep(400); }
+    msgs.forEach(m => log(`    ${label}: HIS báo "${m}"`));
+    const got = document.querySelectorAll(`#${gridId} tr.jqgrow`).length;
+    if (!done && !got) throw new Error(`${label}: Load toa cũ nhưng không thấy dòng nào được chép`);
+    log(`    ${label}: đã chép ${got}/${n} dòng từ phiếu ${src.ngay}`);
+    return got;
+  }
+
+  async function fillFromPrev(stt, ngay, opts, log) {
+    const src = sourceFor(ngay);
+    if (!src) { log('    Không có phiếu trước để chép'); return; }
+    await pickPdt(stt);
+    const sua = $id('sua');
+    if (!sua || sua.disabled) throw new Error('Nút "Sửa" đang khóa');
+    sua.click();
+    const ok = await waitFor(() => { const p = popup(); if (p) return 'popup'; return !$id('luu').disabled && 'ok'; }, 8000, 150);
+    if (ok === 'popup') throw new Error('Sửa: HIS báo "' + await closePopup(true) + '"');
+    if (!ok) throw new Error('Bấm Sửa nhưng HIS chưa mở chế độ sửa');
+    if (opts.ylenh) {
+      const yl = $id('ylenh');
+      if (src.ylenh.trim() && !yl.value.trim()) { yl.value = src.ylenh; yl.dispatchEvent(new Event('change', { bubbles: true })); }
+      const ng = $id('ngaylap_tdt'), gi = $id('giolap_tdt');
+      if (ng && ng.value !== ngay) { ng.value = ngay; ng.dispatchEvent(new Event('change', { bubbles: true })); }
+      if (gi && src.gio) { gi.value = src.gio; gi.dispatchEvent(new Event('change', { bubbles: true })); }
+      log(`    Y lệnh + giờ lập (${ngay} ${src.gio || '?'}) lấy theo phiếu ${src.stt} ngày ${src.ngay}`);
+    }
+    if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', src, 'Thuốc', log);
+    if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', src, 'Vật tư y tế', log);
+    openBottomTab('Toa thuốc');
+    const luu = $id('luu');
+    luu.click();
+    const saved = await waitFor(() => { const p = popup(); if (p) return 'popup'; return luu.disabled && !$id('kham').disabled && 'ok'; }, 15000, 150);
+    if (saved === 'popup') { const t = await closePopup(true); if (!luu.disabled) throw new Error(`Lưu: HIS báo "${t}"`); }
+    else if (!saved) throw new Error('Bấm Lưu nhưng quá 15 giây HIS chưa lưu xong');
+    await sleep(800); await waitPdtStable();
+    const row = pdtRows().find(r => r.stt === stt);
+    if (opts.ylenh && row && src.ylenh.trim() && !cellRaw(row.tr, 'TDT_YLENH').trim()) throw new Error('Đã Lưu nhưng y lệnh phiếu mới vẫn trống');
+  }
+
   // ---- 1 bệnh nhân ----
-  async function processPatient(p, n, dry, log, maxD) {
+  async function processPatient(p, n, dry, log, maxD, copy = {}) {
     await selectPatient(p);
     const rows = pdtRows();
     if (!rows.length) return { st: 'skip', note: 'Chưa có phiếu điều trị nào -> tạo tay phiếu đầu tiên' };
@@ -222,6 +330,14 @@
       log(`    Đã tạo phiếu số ${stt} (ngày hôm nay) -> đổi sang ${ngay}`);
       try { await setPdtDate(stt, ngay); }
       catch (e) { throw new Error(`Phiếu ${stt} đã tạo nhưng CHƯA đổi được sang ngày ${ngay}: ${e.message} -> sửa tay (chuột phải phiếu -> Cập nhật ngày tạo phiếu điều trị)`); }
+      log(`    Phiếu ${stt}: đã đổi sang ngày ${ngay}`);
+      if (copy.ylenh || copy.thuoc || copy.vattu) {
+        try { await fillFromPrev(stt, ngay, copy, log); }
+        catch (e) {
+          if (e.message === 'Đã dừng') throw e;
+          throw new Error(`Phiếu ${stt} (ngày ${ngay}) đã tạo nhưng chép từ phiếu trước bị lỗi: ${e.message} -> kiểm tra/làm tay phần còn lại`);
+        }
+      }
       made.push(`${ngay} (phiếu ${stt})`);
       log(`  ✅ Phiếu ${stt}: ngày ${ngay}`);
     }
@@ -243,7 +359,10 @@
     panel.innerHTML = `
       <div class="tp-head"><b>Tạo phiếu điều trị ngày kế tiếp</b><span class="tp-x" title="Đóng">✕</span></div>
       <div class="tp-opt">Mỗi BN tạo thêm <select class="tp-n">${[1, 2, 3, 4, 5, 6, 7].map(i => `<option value="${i}">${i}</option>`).join('')}</select> ngày
-        (tính từ <b>sau phiếu mới nhất</b>). Không tạo quá ngày <input type="date" class="tp-max"></div>
+        (tính từ <b>sau phiếu mới nhất</b>). Không tạo quá ngày <input type="date" class="tp-max"><br>
+        Chép từ phiếu ngày trước: <label><input type="checkbox" class="tp-yl" checked> Y lệnh + giờ lập</label>
+        <label><input type="checkbox" class="tp-th" checked> Toa thuốc</label>
+        <label><input type="checkbox" class="tp-vt" checked> Vật tư y tế</label></div>
       <div class="tp-bar"><label><input type="checkbox" class="tp-all"> Chọn tất cả</label><span class="tp-count"></span><button type="button" class="tp-reload">↻ Tải lại DS</button></div>
       <div class="tp-list"></div>
       <div class="tp-actions">
@@ -292,9 +411,13 @@
       if (!list.length) { alert('Chọn ít nhất 1 bệnh nhân.'); return; }
       const n = +$('.tp-n').value || 1;
       const maxD = $('.tp-max').value ? new Date($('.tp-max').value + 'T00:00:00') : null;
+      const copy = { ylenh: $('.tp-yl').checked, thuoc: $('.tp-th').checked, vattu: $('.tp-vt').checked };
+      const copyTxt = [copy.ylenh && 'y lệnh + giờ lập', copy.thuoc && 'toa thuốc', copy.vattu && 'vật tư y tế'].filter(Boolean).join(', ');
       if (!dry && !confirm(`Tạo phiếu điều trị cho ${n} ngày kế tiếp (sau phiếu mới nhất) của ${list.length} bệnh nhân?` +
         (maxD ? `\nKhông tạo phiếu sau ngày ${fmtDmy(maxD)}.` : '') +
-        '\n\nMỗi phiếu: Khám -> Tiếp tục -> Đóng XML Checkin -> Lưu -> Cập nhật ngày tạo phiếu.')) return;
+        '\n\nMỗi phiếu: Khám -> Tiếp tục -> Đóng XML Checkin -> Lưu -> Cập nhật ngày tạo phiếu' +
+        (copyTxt ? ` -> Sửa, chép ${copyTxt} từ phiếu ngày trước (Dùng toa cũ) -> Lưu.` : '.') +
+        (copy.thuoc || copy.vattu ? '\n\nLưu ý: toa thuốc/vật tư chép NGUYÊN từ phiếu trước - bác sĩ cần xem lại.' : ''))) return;
       running = true; stop = false; busy(true); $('.tp-log').innerHTML = '';
       const sum = { ok: 0, skip: 0, err: 0, failed: [] };
       try {
@@ -304,7 +427,7 @@
           status(`${dry ? 'Xem trước' : 'Đang tạo'} ${i + 1}/${list.length}: ${p.name}`);
           log(`${i + 1}. ${p.name} (${p.ma})`);
           try {
-            const r = await processPatient(p, n, dry, log, maxD);
+            const r = await processPatient(p, n, dry, log, maxD, copy);
             log(`  ${r.st === 'ok' ? '✅' : r.st === 'dry' ? '🔎' : '⏭'} ${r.note}`);
             if (r.st === 'ok') sum.ok++; else sum.skip++;
           } catch (e) {
