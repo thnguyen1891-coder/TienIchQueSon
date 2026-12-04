@@ -290,7 +290,7 @@
       const g = groupOf(r.group);
       const active = (g ? g.staff : []).filter(id => !off.has(id) && isActive(id));
       // người trực chọn bằng nút tròn (không phụ thuộc tick vắng mặt ở nhóm khác)
-      const pid = g && g.staff.includes(cfg.truc) ? cfg.truc : active[0];
+      const pid = cfg.truc && isActive(cfg.truc) ? cfg.truc : active[0];
       if (!pid) { list.forEach(x => { x.err = `Chưa chọn người trực nhóm "${g ? g.ten : r.group}"`; }); continue; }
       const cand = mays.filter(m => (r.may || []).includes(m.type));
       const fav = (cfg.mayCuaNguoi[pid] || {});
@@ -545,23 +545,33 @@
     const disarm = () => { if (!armed) return; armed = 0; $('.ct-go').textContent = 'Chốt'; $('.ct-go').classList.remove('armed'); status(''); };
     const busyUi = on => { ['.ct-go', '.ct-plan', '.ct-load', '.ct-check'].forEach(s => { $(s).disabled = on; }); $('.ct-stop').disabled = !on; };
 
+    // <option> nhân viên đang hoạt động; người cùng khoa với các nhóm đứng trước
+    const staffOptions = sel => {
+      const kc = {};
+      cfg.groups.forEach(g => g.staff.forEach(id => { const k = staffOf(id)?.khoa; if (k) kc[k] = (kc[k] || 0) + 1; }));
+      const mainK = Object.entries(kc).sort((a, b) => b[1] - a[1])[0]?.[0];
+      return (staffCache || []).slice().sort((a, b) => (b.khoa === mainK) - (a.khoa === mainK) || a.ten.localeCompare(b.ten, 'vi'))
+        .map(s => `<option value="${esc(s.id)}"${s.id === sel ? ' selected' : ''}>${esc(s.ten)}${s.cd ? ' - ' + esc(s.cd) : ''}</option>`).join('');
+    };
     // Người làm hôm nay (tick/bỏ tick)
     const renderStaff = () => {
       const off = new Set(cfg.off || []);
       const isMe = g => cfg.rules.some(r => r.me && r.group === g.id);
       $('.ct-staff').innerHTML = cfg.groups.map(g => {
-        const me = isMe(g);
-        const truc = g.staff.includes(cfg.truc) ? cfg.truc : g.staff[0];
-        return `<div><i>${esc(g.ten)}${me ? ' (người trực)' : ''}:</i> ${g.staff.length ? g.staff.map(id => me
-          ? `<label title="${esc(staffName(id))}"><input type="radio" name="ct-truc" data-truc="${esc(id)}"${id === truc ? ' checked' : ''}>${esc(shortName(id))}</label>`
-          : !isActive(id) ? `<s class="ct-muted" title="${esc(staffName(id))} - không còn hoạt động trong DM nhân viên, không được xếp">${esc(shortName(id))}</s>`
+        // nhóm làm theo mẻ (sắc thuốc): chọn NGƯỜI TRỰC trong toàn bộ nhân viên đang hoạt động
+        if (isMe(g)) {
+          const truc = cfg.truc && isActive(cfg.truc) ? cfg.truc : (g.staff.find(isActive) || '');
+          return `<div><i>${esc(g.ten)} - người trực:</i> <select class="ct-truc" title="Ai trực hôm nay thì người đó đứng tên sắc thuốc">
+            <option value="">-- chọn người trực --</option>${staffOptions(truc)}</select></div>`;
+        }
+        return `<div><i>${esc(g.ten)}:</i> ${g.staff.length ? g.staff.map(id => !isActive(id) ? `<s class="ct-muted" title="${esc(staffName(id))} - không còn hoạt động trong DM nhân viên, không được xếp">${esc(shortName(id))}</s>`
           : `<label title="${esc(staffName(id))}"><input type="checkbox" data-p="${esc(id)}"${off.has(id) ? '' : ' checked'}>${esc(shortName(id))}</label>` +
             (staffOf(id)?.bs ? `<input class="ct-tg" data-tg="${esc(id)}" value="${esc((cfg.tuGio || {})[id] || '')}" placeholder="từ giờ" title="Bác sĩ bắt đầu làm thủ thuật từ giờ này (trước đó khám ở phòng khám). Để trống = từ đầu giờ hành chính">` : '')).join(' ')
           : '<span class="ct-muted">(chưa có - bấm ⚙ Cấu hình)</span>'}</div>`;
       }).join('');
     };
     $('.ct-staff').addEventListener('change', e => {
-      if (e.target.dataset.truc) { cfg.truc = e.target.dataset.truc; saveCfg(); disarm(); return; }
+      if (e.target.classList.contains('ct-truc')) { cfg.truc = e.target.value; saveCfg(); disarm(); return; }
       if (e.target.dataset.tg) {
         const v = e.target.value.trim().replace(/^(\d{1,2})[h:.]?(\d{2})?$/, (_, h, m) => `${pad(h)}:${m || '00'}`);
         const id = e.target.dataset.tg;
@@ -583,12 +593,7 @@
       const box = $('.ct-cfg');
       const st = staffCache || [];
       const mays = mayList();
-      // chỉ nhân viên đang hoạt động; người cùng khoa với các nhóm đứng trước
-      const kc = {};
-      cfg.groups.forEach(g => g.staff.forEach(id => { const k = staffOf(id)?.khoa; if (k) kc[k] = (kc[k] || 0) + 1; }));
-      const mainK = Object.entries(kc).sort((a, b) => b[1] - a[1])[0]?.[0];
-      const opts = st.slice().sort((a, b) => (b.khoa === mainK) - (a.khoa === mainK) || a.ten.localeCompare(b.ten, 'vi'))
-        .map(s => `<option value="${esc(s.id)}">${esc(s.ten)}${s.cd ? ' - ' + esc(s.cd) : ''}</option>`).join('');
+      const opts = staffOptions('');
       box.innerHTML = `
         <div>BĐ sớm nhất = giờ chỉ định + <input type="number" class="cf-sau" min="1" max="120" value="${esc(cfg.sauChiDinh)}"> phút ·
           2 DV cùng BN cách <input type="number" class="cf-bn" min="0" max="30" value="${esc(cfg.cachBN)}"> phút ·
@@ -830,6 +835,7 @@
     #bhyt-ttpt-panel .ct-staff i { color: #00695c; font-style: normal; font-weight: bold; }
     #bhyt-ttpt-panel .ct-staff label { margin-right: 2px; white-space: nowrap; }
     #bhyt-ttpt-panel .ct-tg { width: 44px; font: 11px Arial; margin-right: 6px; }
+    #bhyt-ttpt-panel .ct-truc { max-width: 320px; font: 12px Arial; }
     #bhyt-ttpt-panel .ct-staff s { margin-right: 6px; }
     #bhyt-ttpt-panel .ct-muted { color: #999; padding: 4px 0; }
     #bhyt-ttpt-panel .ct-cfg { display: none; overflow: auto; max-height: 40vh; padding: 6px 10px; background: #f3faf9; border-bottom: 1px solid #ddd; line-height: 1.9; }
