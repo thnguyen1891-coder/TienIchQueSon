@@ -125,6 +125,8 @@
       { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: ['den'], prio: 2 },
       { re: 'cấy chỉ', dur: 30, nghi: 5, group: 'C', may: [], prio: 4 },
       { re: 'điện châm|điện mãng châm|điện nhĩ châm', dur: 25, nghi: 5, group: 'A', may: ['cham'], tu: '07:30', prio: 3 },
+      // Hào châm (08.0002.0224): lịch sử chốt 25 phút, không máy, y sĩ nhóm châm
+      { re: 'hào châm', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 },
       { re: 'châm|xoa bóp|bấm huyệt|giác hơi|cứu', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 }
     ],
     mayCuaNguoi: {},    // { maNV: { loaiMay: idMay } } - máy quen dùng của từng người
@@ -144,6 +146,12 @@
         // (xét theo nội dung rule: rule sắc thuốc chưa có cờ ngoaiGio = cấu hình kiểu cũ)
         let mig = false;
         cfg.rules.forEach(r => { if (/sắc thuốc/.test(r.re) && r.ngoaiGio == null) { Object.assign(r, { me: 16, ngoaiGio: true, may: [] }); mig = true; } });
+        // thêm quy tắc Hào châm riêng (đặt trước quy tắc chung "châm|xoa bóp...")
+        if (!cfg.rules.some(r => /hào châm/.test(r.re))) {
+          const i = cfg.rules.findIndex(r => /^châm\|/.test(r.re));
+          cfg.rules.splice(i < 0 ? cfg.rules.length : i, 0, { re: 'hào châm', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 });
+          mig = true;
+        }
         cfg.tuGio = cfg.tuGio || {};
         if (mig) saveCfg();
         res(cfg);
