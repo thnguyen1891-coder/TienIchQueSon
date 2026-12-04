@@ -8,6 +8,8 @@
 //  5. (tùy chọn) Chọn phiếu mới -> Sửa -> chép Y lệnh của phiếu ngày trước; Ngày giờ lập = ngày phiếu + GIỜ của phiếu trước
 //     -> Toa thuốc: Dùng toa cũ -> chọn phiếu nguồn -> Load toa cũ -> Vật tư y tế: Dùng toa cũ -> ... -> Lưu
 //     Phiếu nguồn lấy thuốc: chọn cho từng BN sau "Xem trước"; không chọn -> phiếu gần nhất CÓ THUỐC (tự lùi qua phiếu trống)
+//     Toa Đông Y: theo phiếu trước (Dùng toa cũ, chọn đúng kho của toa nguồn) hoặc theo bài thuốc
+//     (Lấy bài thuốc -> nhấp đúp bài -> số thang -> Chọn làm toa thuốc). Y lệnh: lùi tới phiếu gần nhất có y lệnh.
 (() => {
   'use strict';
   if (window.__bhytTaoPdt) return;
@@ -19,6 +21,7 @@
   const shown = el => !!el && el.isConnected && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
     && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
   let running = false, stop = false;
+  let warns = []; // cảnh báo của phiếu đang tạo (VD thiếu vị thuốc)
 
   async function waitFor(fn, timeout, step = 150) {
     const t0 = Date.now();
@@ -261,12 +264,13 @@
   // Phiếu nguồn = phiếu có ngày gần nhất TRƯỚC ngày mới (ưu tiên phiếu có y lệnh, số phiếu lớn nhất)
   function sourceFor(ngay) {
     const d = parseDmy(ngay);
-    const cand = pdtRows().filter(x => parseDmy(x.ngay) < d);
+    // Phiếu gần nhất CÓ y lệnh (phiếu trước trống y lệnh - VD tạo dở - thì lùi tiếp); không phiếu nào có -> phiếu gần nhất
+    const cand = pdtRows().filter(x => parseDmy(x.ngay) < d)
+      .map(x => ({ ...x, ylenh: cellRaw(x.tr, 'TDT_YLENH'), gio: (cell(x.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}:\d{2}/) || [''])[0] }))
+      .sort((a, b) => parseDmy(b.ngay) - parseDmy(a.ngay) || +b.stt - +a.stt);
     if (!cand.length) return null;
-    const best = cand.map(x => parseDmy(x.ngay)).reduce((a, b) => (b > a ? b : a));
-    const same = cand.filter(x => +parseDmy(x.ngay) === +best).map(x => ({ ...x, ylenh: cellRaw(x.tr, 'TDT_YLENH'), gio: (cell(x.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}:\d{2}/) || [''])[0] }));
-    same.sort((a, b) => (!!b.ylenh.trim() - !!a.ylenh.trim()) || (+b.stt - +a.stt));
-    return same[0];
+    const i = cand.findIndex(x => x.ylenh.trim());
+    return i < 0 ? cand[0] : { ...cand[i], skipped: i };
   }
   const cellRaw = (tr, col) => tr.querySelector(`td[aria-describedby="list_phieudieutri_${col}"]`)?.textContent || '';
 
@@ -340,9 +344,98 @@
     }, 15000, 200);
     if (shown($id('bt_loadtoacu_tc'))) { $id('bt_dong_tc').click(); await sleep(400); }
     msgs.forEach(m => log(`    ${label}: HIS báo "${m}"`));
-    const got = document.querySelectorAll(`#${gridId} tr.jqgrow`).length;
+    // Chờ lưới toa nạp xong (đứng yên 1,2 giây) rồi mới đếm
+    let got = -1, st = Date.now();
+    const t1 = Date.now();
+    while (Date.now() - t1 < 8000) {
+      const k = document.querySelectorAll(`#${gridId} tr.jqgrow`).length;
+      if (k !== got) { got = k; st = Date.now(); } else if (Date.now() - st > 1200 && (k >= n || Date.now() - t1 > 4000)) break;
+      await sleep(200);
+    }
     if (!done && !got) throw new Error(`${label}: Load toa cũ nhưng không thấy dòng nào được chép`);
     log(`    ${label}: đã chép ${got}/${n} dòng từ phiếu ${src.ngay}`);
+    if (got < n) warns.push(`${label} thiếu ${n - got}/${n}`);
+    return got;
+  }
+
+  // ---- Bài thuốc Đông Y (danh mục bài thuốc của BV) ----
+  let btCache = null;
+  async function baiThuocList(fresh) {
+    if (btCache && !fresh) return btCache;
+    const j = await (await fetch('danhsachbaithuoc?_search=false&rows=1000&page=1&sidx=&sord=asc', { credentials: 'include' })).json();
+    btCache = (Array.isArray(j) ? j : (j && j.rows) || []).filter(x => String(x.TRANG_THAI ?? 1) === '1')
+      .map(x => ({ ma: String(x.MA_BAI_THUOC), ten: String(x.TEN_BAI_THUOC || '').trim() }));
+    return btCache;
+  }
+  const btDetail = new Map();
+  async function baiThuocDetail(ma) {
+    if (btDetail.has(ma)) return btDetail.get(ma);
+    const j = await (await fetch(`danhsachchitietbaithuoc?MaBaiThuoc=${encodeURIComponent(ma)}&_search=false&rows=1000&page=1&sidx=&sord=asc`, { credentials: 'include' })).json();
+    const a = (Array.isArray(j) ? j : (j && j.rows) || []).map(x => `${String(x.TENVATTU || '').trim()} ${x.SOLUONG}${x.DVT ? String(x.DVT).toLowerCase() : ''}`);
+    btDetail.set(ma, a);
+    return a;
+  }
+  // Toa Đông Y -> Lấy bài thuốc -> nhấp đúp bài thuốc -> số thang -> Chọn làm toa thuốc -> Tiếp tục
+  async function layBaiThuoc(bt, thang, khoVal, log) {
+    const label = 'Toa Đông Y';
+    openBottomTab('Toa Đông Y');
+    await sleep(400);
+    const btn = $id('load_btdy');
+    if (!btn || btn.disabled) throw new Error(`${label}: nút "Lấy bài thuốc" đang khóa`);
+    const have = document.querySelectorAll('#list_thuocdongy tr.jqgrow').length;
+    if (have) { log(`    ${label}: phiếu mới đã có ${have} vị -> không lấy bài thuốc (tránh trùng)`); return have; }
+    const s = $id('tuthuoctoadongy');
+    if (s && khoVal && s.value !== khoVal) {
+      if (!Array.from(s.options).some(o => o.value === khoVal)) throw new Error(`${label}: ô chọn kho không có kho đã chọn`);
+      s.value = khoVal; s.dispatchEvent(new Event('change', { bubbles: true })); await sleep(600);
+    }
+    if (s) log(`    ${label}: kho ${s.options[s.selectedIndex].text.trim()}`);
+    btn.click();
+    const row = await waitFor(() => Array.from(document.querySelectorAll('#list_danhsachbaithuoc tr.jqgrow'))
+      .find(r => (r.querySelector('td[aria-describedby="list_danhsachbaithuoc_MA_BAI_THUOC"]')?.textContent || '').trim() === bt.ma), 8000, 150);
+    const close = async () => { const x = $id('thoat_modal'); if (shown(x)) { x.click(); await sleep(400); } };
+    if (!row) { await close(); throw new Error(`${label}: hộp bài thuốc không có "${bt.ten}"`); }
+    const td = Array.from(row.cells).find(shown) || row.cells[0];
+    td.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window }));
+    if (!await waitFor(() => $id('mabaithuoc_hd')?.value === bt.ma, 4000, 100)) { await close(); throw new Error(`${label}: chọn bài thuốc "${bt.ten}" không được`); }
+    // Chờ chi tiết bài thuốc nạp xong (đứng yên)
+    let n = -1, since = Date.now();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 6000) {
+      const k = document.querySelectorAll('#list_baithuoc_chitiet tr.jqgrow').length;
+      if (k !== n) { n = k; since = Date.now(); } else if (k && Date.now() - since > 900) break;
+      await sleep(150);
+    }
+    if (!n) { await close(); throw new Error(`${label}: bài thuốc "${bt.ten}" không có vị nào`); }
+    const st = $id('baithuoc_sothan');
+    st.value = String(thang); st.dispatchEvent(new Event('change', { bubbles: true }));
+    $id('load_baithuoc').click();
+    const msgs = [];
+    const done = await waitFor(() => {
+      const p = popup();
+      if (p) {
+        if (!/Bạn có chắc lấy bài thuốc/i.test(p.text)) msgs.push(p.text);
+        if (p.ok) p.ok.click();
+        return null;
+      }
+      return !shown($id('baithuocdongy_modal')) ? 'ok' : null;
+    }, 15000, 200);
+    // HIS báo vị không thêm được sau khi đóng hộp -> đọc thêm một lúc
+    let got = -1, gs = Date.now();
+    const t1 = Date.now();
+    while (Date.now() - t1 < 8000) {
+      const p = popup();
+      if (p) { msgs.push(p.text); if (p.ok) p.ok.click(); await sleep(300); continue; }
+      const k = document.querySelectorAll('#list_thuocdongy tr.jqgrow').length;
+      if (k !== got) { got = k; gs = Date.now(); } else if (Date.now() - gs > 1500 && (k >= n || Date.now() - t1 > 4000)) break;
+      await sleep(200);
+    }
+    if (!done) await close();
+    msgs.forEach(m => log(`    ${label}: ⚠ HIS báo "${m}"`));
+    if (msgs.length && +thang !== 1) log(`    ${label}: ⚠ HIS có vị không thêm được -> ô "Số than" có thể chưa đổi thành ${thang}, kiểm tra lại`);
+    if (!got) throw new Error(`${label}: lấy bài thuốc "${bt.ten}" nhưng không có vị nào vào toa`);
+    log(`    ${label}: bài thuốc "${bt.ten}" x ${thang} thang -> ${got}/${n} vị`);
+    if (got < n) warns.push(`Đông Y thiếu ${n - got}/${n} vị`);
     return got;
   }
 
@@ -357,24 +450,44 @@
     const ok = await waitFor(() => { const p = popup(); if (p) return 'popup'; return !$id('luu').disabled && 'ok'; }, 8000, 150);
     if (ok === 'popup') throw new Error('Sửa: HIS báo "' + await closePopup(true) + '"');
     if (!ok) throw new Error('Bấm Sửa nhưng HIS chưa mở chế độ sửa');
-    if (opts.ylenh) {
+    // Y lệnh + giờ lập: điền ngay (và điền lại trước khi Lưu, phòng khi HIS nạp lại form sau Dùng toa cũ)
+    const setYlenh = () => {
       const yl = $id('ylenh');
-      if (src.ylenh.trim() && !yl.value.trim()) { yl.value = src.ylenh; yl.dispatchEvent(new Event('change', { bubbles: true })); }
+      if (yl && src.ylenh.trim() && !yl.value.trim()) { yl.value = src.ylenh; yl.dispatchEvent(new Event('change', { bubbles: true })); }
       const ng = $id('ngaylap_tdt'), gi = $id('giolap_tdt');
       if (ng && ng.value !== ngay) { ng.value = ngay; ng.dispatchEvent(new Event('change', { bubbles: true })); }
-      if (gi && src.gio) { gi.value = src.gio; gi.dispatchEvent(new Event('change', { bubbles: true })); }
-      log(`    Y lệnh + giờ lập (${ngay} ${src.gio || '?'}) lấy theo phiếu ${src.stt} ngày ${src.ngay}`);
+      if (gi && src.gio && gi.value !== src.gio) { gi.value = src.gio; gi.dispatchEvent(new Event('change', { bubbles: true })); }
+    };
+    if (opts.ylenh) {
+      setYlenh();
+      log(src.ylenh.trim()
+        ? `    Y lệnh + giờ lập (${ngay} ${src.gio || '?'}) lấy theo phiếu ${src.stt} ngày ${src.ngay}${src.skipped ? ` - lùi qua ${src.skipped} phiếu không có y lệnh` : ''}`
+        : `    ⚠ Các phiếu trước đều không có y lệnh -> chỉ lấy giờ lập ${src.gio || '?'} (phiếu ${src.stt})`);
     }
-    if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', tsrc, 'Thuốc', log);
-    if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', tsrc, 'Vật tư y tế', log);
-    if (opts.dongy) {
-      const t = tsrc.toa;
-      if (!t) log('    Toa Đông Y: không đọc được toa nguồn -> bỏ qua');
-      else if (!t.dy.length) log(`    Toa Đông Y: phiếu ${tsrc.ngay} không có -> bỏ qua`);
-      else if (!$id('bt_dungtoacu_dongy')) log('    Toa Đông Y: trang HIS không có tab Toa Đông Y -> bỏ qua');
-      else await dungToaCu('bt_dungtoacu_dongy', 'Toa Đông Y', 'list_thuocdongy', tsrc, 'Toa Đông Y', log,
-        { sel: 'tuthuoctoadongy', value: t.dyKho, name: t.dyTenKho });
+    // Lỗi chép toa: vẫn Lưu phần y lệnh + giờ lập rồi mới báo lỗi
+    let toaErr = null;
+    try {
+      if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', tsrc, 'Thuốc', log);
+      if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', tsrc, 'Vật tư y tế', log);
+      if (opts.dyBt) {
+        if (!$id('load_btdy')) log('    Toa Đông Y: trang HIS không có nút Lấy bài thuốc -> bỏ qua');
+        else await layBaiThuoc(opts.dyBt, opts.dyThang, opts.dyKho, log);
+      } else if (opts.dongy) {
+        const t = tsrc.toa;
+        if (!t) log('    Toa Đông Y: không đọc được toa nguồn -> bỏ qua');
+        else if (!t.dy.length) log(`    Toa Đông Y: phiếu ${tsrc.ngay} không có -> bỏ qua`);
+        else if (!$id('bt_dungtoacu_dongy')) log('    Toa Đông Y: trang HIS không có tab Toa Đông Y -> bỏ qua');
+        else await dungToaCu('bt_dungtoacu_dongy', 'Toa Đông Y', 'list_thuocdongy', tsrc, 'Toa Đông Y', log,
+          { sel: 'tuthuoctoadongy', value: t.dyKho, name: t.dyTenKho });
+      }
+    } catch (e) {
+      if (e.message === 'Đã dừng') throw e;
+      toaErr = e;
+      log(`    ❌ ${e.message} -> vẫn Lưu y lệnh + giờ lập`);
+      if (shown($id('bt_dong_tc'))) { $id('bt_dong_tc').click(); await sleep(400); }
+      await closePopup(true).catch(() => {});
     }
+    if (opts.ylenh) setYlenh();
     openBottomTab('Toa thuốc');
     const luu = $id('luu');
     luu.click();
@@ -384,6 +497,11 @@
     await sleep(800); await waitPdtStable();
     const row = pdtRows().find(r => r.stt === stt);
     if (opts.ylenh && row && src.ylenh.trim() && !cellRaw(row.tr, 'TDT_YLENH').trim()) throw new Error('Đã Lưu nhưng y lệnh phiếu mới vẫn trống');
+    if (opts.ylenh && row && src.gio) {
+      const g = (cell(row.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}:\d{2}/) || [''])[0];
+      if (g && g !== src.gio) log(`    ⚠ Giờ lập sau khi Lưu là ${g}, không phải ${src.gio}`);
+    }
+    if (toaErr) throw toaErr;
   }
 
   // ---- 1 bệnh nhân ----
@@ -398,6 +516,11 @@
     log(`  Phiếu mới nhất: ${fmtDmy(last)} -> cần tạo: ${plan.join(', ')}`);
     const useToa = copy.thuoc || copy.vattu || copy.dongy;
     if (dry) {
+      if (copy.dyBt) {
+        let a = null;
+        try { a = await baiThuocDetail(copy.dyBt.ma); } catch (_) {}
+        log(`  Toa Đông Y: bài thuốc "${copy.dyBt.ten}" x ${copy.dyThang} thang${a ? ` (${a.length} vị)` : ''}`);
+      }
       if (!useToa) return { st: 'dry', note: `Sẽ tạo phiếu ngày ${plan.join(', ')}` };
       // Danh sách phiếu có thể lấy thuốc (mới -> cũ) + phiếu tự động chọn
       const cands = [];
@@ -427,15 +550,17 @@
       try { await setPdtDate(stt, ngay); }
       catch (e) { throw new Error(`Phiếu ${stt} đã tạo nhưng CHƯA đổi được sang ngày ${ngay}: ${e.message} -> sửa tay (chuột phải phiếu -> Cập nhật ngày tạo phiếu điều trị)`); }
       log(`    Phiếu ${stt}: đã đổi sang ngày ${ngay}`);
-      if (copy.ylenh || useToa) {
+      warns = [];
+      if (copy.ylenh || useToa || copy.dyBt) {
         try { await fillFromPrev(stt, ngay, copy, log, toaSrc); }
         catch (e) {
           if (e.message === 'Đã dừng') throw e;
           throw new Error(`Phiếu ${stt} (ngày ${ngay}) đã tạo nhưng chép từ phiếu trước bị lỗi: ${e.message} -> kiểm tra/làm tay phần còn lại`);
         }
       }
-      made.push(`${ngay} (phiếu ${stt})`);
-      log(`  ✅ Phiếu ${stt}: ngày ${ngay}`);
+      const w = warns.length ? ` ⚠ ${warns.join('; ')} - kiểm tra lại toa` : '';
+      made.push(`${ngay} (phiếu ${stt})${w}`);
+      log(`  ${w ? '⚠' : '✅'} Phiếu ${stt}: ngày ${ngay}${w}`);
     }
     return { st: made.length ? 'ok' : 'skip', note: made.length ? `Đã tạo ${made.join(', ')}` : 'Không cần tạo' };
   }
@@ -459,7 +584,12 @@
         Chép từ phiếu ngày trước: <label><input type="checkbox" class="tp-yl" checked> Y lệnh + giờ lập</label>
         <label><input type="checkbox" class="tp-th" checked> Toa thuốc</label>
         <label><input type="checkbox" class="tp-vt" checked> Vật tư y tế</label>
-        <label title="Chép toa Đông Y (thuốc thang) đúng kho + số thang của phiếu nguồn; phiếu nguồn không có thì bỏ qua"><input type="checkbox" class="tp-dy" checked> Toa Đông Y</label></div>
+        <div class="tp-dyrow">Toa Đông Y: <select class="tp-dysrc">
+          <option value="prev" title="Dùng toa cũ: chép toa Đông Y đúng kho + số thang của phiếu nguồn; phiếu nguồn không có thì bỏ qua">theo phiếu trước</option>
+          <option value="bt" title="Lấy bài thuốc mẫu của BV: số lượng mỗi vị = lượng trong bài x số thang">theo bài thuốc</option>
+          <option value="off">không lấy</option></select>
+          <span class="tp-btbox"><select class="tp-bt"><option value="">(đang tải...)</option></select>
+          x <input type="number" class="tp-thang" min="1" max="60" value="1"> thang, kho <select class="tp-dykho"></select></span></div></div>
       <div class="tp-bar"><label><input type="checkbox" class="tp-all"> Chọn tất cả</label><span class="tp-count"></span><button type="button" class="tp-reload">↻ Tải lại DS</button></div>
       <div class="tp-list"></div>
       <div class="tp-actions">
@@ -473,6 +603,50 @@
     const $ = s => panel.querySelector(s);
     const mx = addDays(today(), 7);
     $('.tp-max').value = `${mx.getFullYear()}-${String(mx.getMonth() + 1).padStart(2, '0')}-${String(mx.getDate()).padStart(2, '0')}`;
+
+    // ---- Toa Đông Y: theo phiếu trước / theo bài thuốc (lưu lựa chọn) ----
+    const DY_KEY = 'taoPdtDongY';
+    let dySaved = {};
+    const dySave = () => {
+      dySaved = { src: $('.tp-dysrc').value, bt: $('.tp-bt').value || dySaved.bt || '', thang: $('.tp-thang').value, kho: $('.tp-dykho').value || dySaved.kho || '' };
+      try { chrome.storage.local.set({ [DY_KEY]: dySaved }); } catch (_) {}
+    };
+    const dySync = () => { $('.tp-btbox').style.display = $('.tp-dysrc').value === 'bt' ? '' : 'none'; };
+    const btTip = async () => {
+      const ma = $('.tp-bt').value;
+      $('.tp-bt').title = '';
+      if (!ma) return;
+      try { const a = await baiThuocDetail(ma); if ($('.tp-bt').value === ma) $('.tp-bt').title = `${a.length} vị: ${a.join(', ')}`; } catch (_) {}
+    };
+    const fillDy = async () => {
+      // Kho: lấy từ ô kho của tab Toa Đông Y trên HIS; mặc định kho có chữ "ĐÔNG DƯỢC"
+      const hk = $id('tuthuoctoadongy');
+      const ks = hk ? Array.from(hk.options).map(o => ({ v: o.value, t: o.text.trim() })) : [];
+      if (ks.length) {
+        const want = dySaved.kho && ks.some(k => k.v === dySaved.kho) ? dySaved.kho : (ks.find(k => /ĐÔNG DƯỢC/i.test(k.t)) || ks[0]).v;
+        $('.tp-dykho').innerHTML = ks.map(k => `<option value="${esc(k.v)}"${k.v === want ? ' selected' : ''}>${esc(k.t)}</option>`).join('');
+      }
+      try {
+        const list = await baiThuocList(true);
+        const cur = $('.tp-bt').value || dySaved.bt || '';
+        $('.tp-bt').innerHTML = '<option value="">-- chọn bài thuốc --</option>' +
+          list.map(b => `<option value="${esc(b.ma)}"${b.ma === cur ? ' selected' : ''}>${esc(b.ten)}</option>`).join('');
+        btTip();
+      } catch (_) { $('.tp-bt').innerHTML = '<option value="">(không tải được DS bài thuốc)</option>'; }
+    };
+    try {
+      chrome.storage.local.get(DY_KEY, r => {
+        dySaved = (r && r[DY_KEY]) || {};
+        if (dySaved.src && $('.tp-dysrc').querySelector(`option[value="${dySaved.src}"]`)) $('.tp-dysrc').value = dySaved.src;
+        if (+dySaved.thang >= 1) $('.tp-thang').value = dySaved.thang;
+        dySync();
+      });
+    } catch (_) {}
+    dySync();
+    $('.tp-dysrc').addEventListener('change', () => { dySync(); dySave(); });
+    $('.tp-bt').addEventListener('change', () => { btTip(); dySave(); });
+    $('.tp-thang').addEventListener('change', dySave);
+    $('.tp-dykho').addEventListener('change', dySave);
 
     let patients = [];
     const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -522,7 +696,7 @@
     launch.addEventListener('click', () => {
       const open = panel.style.display === 'flex';
       panel.style.display = open ? 'none' : 'flex';
-      if (!open && !running) render();
+      if (!open && !running) { render(); fillDy(); }
     });
     $('.tp-x').addEventListener('click', () => { panel.style.display = 'none'; });
     $('.tp-reload').addEventListener('click', render);
@@ -537,9 +711,20 @@
       if (!list.length) { disarm(); status('Chọn ít nhất 1 bệnh nhân.'); return; }
       const n = +$('.tp-n').value || 1;
       const maxD = $('.tp-max').value ? new Date($('.tp-max').value + 'T00:00:00') : null;
-      const copy = { ylenh: $('.tp-yl').checked, thuoc: $('.tp-th').checked, vattu: $('.tp-vt').checked, dongy: $('.tp-dy').checked };
-      const copyTxt = [copy.ylenh && 'y lệnh + giờ lập', copy.thuoc && 'toa thuốc', copy.vattu && 'vật tư y tế', copy.dongy && 'toa Đông Y'].filter(Boolean).join(', ');
-      const anyToa = copy.thuoc || copy.vattu || copy.dongy;
+      const dySrc = $('.tp-dysrc').value;
+      const copy = { ylenh: $('.tp-yl').checked, thuoc: $('.tp-th').checked, vattu: $('.tp-vt').checked, dongy: dySrc === 'prev' };
+      if (dySrc === 'bt') {
+        const o = $('.tp-bt').selectedOptions[0];
+        const thang = parseInt($('.tp-thang').value, 10);
+        if (!o || !o.value) { disarm(); status('Chọn bài thuốc Đông Y (hoặc đổi "Toa Đông Y" sang "theo phiếu trước"/"không lấy").'); return; }
+        if (!(thang >= 1 && thang <= 60)) { disarm(); status('Số thang phải từ 1 đến 60.'); return; }
+        copy.dyBt = { ma: o.value, ten: o.textContent.trim() };
+        copy.dyThang = thang;
+        copy.dyKho = $('.tp-dykho').value;
+      }
+      const copyTxt = [copy.ylenh && 'y lệnh + giờ lập', copy.thuoc && 'toa thuốc', copy.vattu && 'vật tư y tế', copy.dongy && 'toa Đông Y',
+        copy.dyBt && `bài thuốc "${copy.dyBt.ten}" x ${copy.dyThang} thang`].filter(Boolean).join(', ');
+      const anyToa = copy.thuoc || copy.vattu || copy.dongy || !!copy.dyBt;
       // Bấm 2 lần để xác nhận (không dùng hộp confirm của trình duyệt)
       if (!dry && (!armed || Date.now() - armed > 10000)) {
         armed = Date.now();
@@ -598,6 +783,9 @@
     #bhyt-tpdt-panel .tp-head { display: flex; justify-content: space-between; padding: 6px 10px; background: #6a1b9a; color: #fff; border-radius: 5px 5px 0 0; }
     #bhyt-tpdt-panel .tp-x { cursor: pointer; }
     #bhyt-tpdt-panel .tp-opt { padding: 6px 10px; line-height: 1.8; border-bottom: 1px solid #ddd; color: #4a148c; }
+    #bhyt-tpdt-panel .tp-dyrow { line-height: 1.9; }
+    #bhyt-tpdt-panel .tp-dyrow select { font: 12px Arial; max-width: 150px; }
+    #bhyt-tpdt-panel .tp-thang { width: 42px; font: 12px Arial; }
     #bhyt-tpdt-panel .tp-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #f6f0fa; }
     #bhyt-tpdt-panel .tp-count { flex: 1; color: #555; }
     #bhyt-tpdt-panel .tp-list { flex-shrink: 1; overflow: auto; max-height: 38vh; min-height: 80px; padding: 4px 10px; border-bottom: 1px solid #ddd; }
