@@ -269,7 +269,10 @@
 
   // ---- Lịch bận ----
   class Busy {
-    constructor() { this.p = new Map(); this.m = new Map(); this.b = new Map(); this.cnt = new Map(); }
+    constructor() { this.p = new Map(); this.m = new Map(); this.b = new Map(); this.cnt = new Map(); this.mk = new Map(); }
+    // Mốc phút BĐ/KT của mọi dịch vụ trên 1 BN (kể cả sắc thuốc): không được trùng nhau - CHECKXML R-DUP-DVKT-001
+    marks(bnKey) { if (!this.mk.has(bnKey)) this.mk.set(bnKey, new Set()); return this.mk.get(bnKey); }
+    hitMark(bnKey, s, e) { const m = this.mk.get(bnKey); return !!m && (m.has(Math.floor(s)) || m.has(Math.floor(e))); }
     static add(map, k, iv) { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(iv); }
     addJob(j, rule, mays) {
       if (j.bd == null || j.kt == null) return;
@@ -279,6 +282,7 @@
       const mc = mays.find(m => m.id === j.may);
       if (mc) Busy.add(this.m, mc.code, [j.bd, j.kt]);
       if (!shared) Busy.add(this.b, j.bn.MABENHNHAN, [j.bd, j.kt]);
+      const mk = this.marks(j.bn.MABENHNHAN); mk.add(Math.floor(j.bd)); mk.add(Math.floor(j.kt));
     }
   }
   // Khoảng [s,e) đụng khoảng nào trong list -> trả về điểm kết thúc lớn nhất của khoảng đụng (để nhảy tới)
@@ -354,6 +358,8 @@
             const ny = ylJump(day.yl, pid, t, e, j.bn.STT_BENHAN); // không làm đè lúc chính người này ra y lệnh cho BN khác
             if (ny != null) nx = Math.max(nx ?? -1e9, ny);
           }
+          // BĐ/KT không trùng phút BĐ/KT của dịch vụ khác trên cùng BN (kể cả sắc thuốc)
+          if (busy.hitMark(j.bn.MABENHNHAN, t, e)) nx = Math.max(nx ?? -1e9, t + 1);
           if (nx == null && cand.length) {
             // ưu tiên máy quen của người này, rồi các máy cùng loại
             const fav = (cfg.mayCuaNguoi[pid] || {});
@@ -402,7 +408,8 @@
         const left = rest.slice(), plan = [];
         while (left.length && s + r.dur <= end) {
           const room = roomAt(s);
-          const mem = room > 0 ? left.filter(x => ready(x) <= s).slice(0, room) : [];
+          // BN có dịch vụ khác BĐ/KT đúng phút đầu/cuối mẻ -> để mẻ sau (R-DUP-DVKT-001)
+          const mem = room > 0 ? left.filter(x => ready(x) <= s && !busy.hitMark(x.j.bn.MABENHNHAN, s, s + r.dur)).slice(0, room) : [];
           if (mem.length) { plan.push([s, mem]); mem.forEach(x => left.splice(left.indexOf(x), 1)); s += r.dur + (r.nghi || 0); }
           else { const nx = left.find(x => ready(x) > s); if (room > 0 && nx) s = ready(nx); else s += 5; }
         }
@@ -458,7 +465,17 @@
     }
     for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) {
       const a = all[i], b = all[k];
-      if (a.bd == null || b.bd == null || !(a.bd < b.kt && b.bd < a.kt)) continue;
+      if (a.bd == null || b.bd == null || a.kt == null || b.kt == null) continue;
+      // cùng BN: mốc BĐ/KT không được trùng phút (kể cả sắc thuốc) - CHECKXML R-DUP-DVKT-001
+      if (a.j.bn.MABENHNHAN === b.j.bn.MABENHNHAN) {
+        const ma = [a.bd, a.kt].map(Math.floor), mb = [b.bd, b.kt].map(Math.floor);
+        const same = ma.filter(m => mb.includes(m));
+        if (same.length) {
+          const t = [...new Set(same)].map(hm).join(', ');
+          add(a, `BN trùng phút ${t} với ${b.j.ten} - CHECKXML R-DUP-DVKT-001`); add(b, `BN trùng phút ${t} với ${a.j.ten} - CHECKXML R-DUP-DVKT-001`);
+        }
+      }
+      if (!(a.bd < b.kt && b.bd < a.kt)) continue;
       const sh = (a.rule && a.rule.chung) || (b.rule && b.rule.chung);
       if (a.p && a.p === b.p && !sh) { add(a, `${shortName(a.p)} trùng giờ với ${b.j.bn.TENBENHNHAN}`); add(b, `${shortName(b.p)} trùng giờ với ${a.j.bn.TENBENHNHAN}`); }
       if (!sh && a.j.bn.MABENHNHAN === b.j.bn.MABENHNHAN) { add(a, `BN trùng giờ với ${b.j.ten}`); add(b, `BN trùng giờ với ${a.j.ten}`); }
