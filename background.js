@@ -12,6 +12,11 @@ try {
 } catch (e) {
   console.warn('[Background] Cannot importScripts dm_cskcb.js:', e);
 }
+try {
+  importScripts('qlvbdh_watch.js'); // quét văn bản mới QLVBĐH -> Telegram (tắt sẵn, bật trong tab Cài đặt)
+} catch (e) {
+  console.warn('[Background] Cannot importScripts qlvbdh_watch.js:', e);
+}
 
 function formatCskcbName(rawCskcb) {
   if (!rawCskcb) return '';

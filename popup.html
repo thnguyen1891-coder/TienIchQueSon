@@ -391,6 +391,37 @@
           </button>
         </div>
 
+        <!-- Báo văn bản mới QLVBĐH qua Telegram (qlvbdh_popup.js + qlvbdh_watch.js). Tắt sẵn. -->
+        <div class="connection-status-panel" id="qlvbPanel">
+          <div class="conn-header">
+            <span>Báo văn bản mới QLVBĐH qua Telegram</span>
+            <span class="badge-conn" id="qlvbBadge">Đang tắt</span>
+          </div>
+          <div class="conn-info">
+            <p>● Quét mục <strong>Chưa xử lý</strong> trên qlvbdh.danang.gov.vn 15 phút/lần (khi Chrome đang mở, đã đăng nhập). Có văn bản mới thì nhắn Telegram ngay.</p>
+            <p>● Tạo bot qua <strong>@BotFather</strong>, nhắn bot 1 tin, lấy chat_id tại api.telegram.org/bot&lt;token&gt;/getUpdates. Token chỉ lưu trên máy này.</p>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin:6px 0;cursor:pointer;">
+            <input type="checkbox" id="qlvbEnabled"> <span>Bật quét văn bản mới</span>
+          </label>
+          <div class="settings-grid-row">
+            <div class="settings-box" style="width:100%;">
+              <label for="qlvbToken" class="settings-box-label">Bot token</label>
+              <input type="password" id="qlvbToken" class="settings-box-input font-code" placeholder="123456789:AA..." autocomplete="off">
+            </div>
+          </div>
+          <div class="settings-grid-row">
+            <div class="settings-box" style="width:100%;">
+              <label for="qlvbChatId" class="settings-box-label">Chat ID</label>
+              <input type="text" id="qlvbChatId" class="settings-box-input font-code" placeholder="VD 123456789" autocomplete="off">
+            </div>
+          </div>
+          <button type="button" class="btn-secondary btn-full" id="qlvbSaveTest">
+            <span>Lưu &amp; gửi tin thử</span>
+          </button>
+          <p class="settings-box-hint" id="qlvbStatus" style="margin-top:6px;"></p>
+        </div>
+
         <!-- Thông báo trạng thái lưu cấu hình (Thành công / Thất bại) -->
         <div id="settingsAlertBox" class="settings-alert-box hidden"></div>
 
@@ -407,5 +438,6 @@
   <div class="toast hidden" id="toastMessage"></div>
 
   <script src="popup.js"></script>
+  <script src="qlvbdh_popup.js"></script>
 </body>
 </html>
