@@ -141,11 +141,11 @@
         const c = r && r[CFG_KEY];
         if (c && c.groups && c.rules) cfg = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), c);
         // cấu hình lưu từ bản cũ: sắc thuốc theo mẻ, ngoài giờ, không bắt buộc máy
-        if (!(cfg.ver >= 2)) {
-          cfg.rules.forEach(r => { if (/sắc thuốc/.test(r.re)) Object.assign(r, { me: 16, ngoaiGio: true, may: [] }); });
-          cfg.tuGio = cfg.tuGio || {};
-          cfg.ver = 2;
-        }
+        // (xét theo nội dung rule: rule sắc thuốc chưa có cờ ngoaiGio = cấu hình kiểu cũ)
+        let mig = false;
+        cfg.rules.forEach(r => { if (/sắc thuốc/.test(r.re) && r.ngoaiGio == null) { Object.assign(r, { me: 16, ngoaiGio: true, may: [] }); mig = true; } });
+        cfg.tuGio = cfg.tuGio || {};
+        if (mig) saveCfg();
         res(cfg);
       });
     } catch (_) { res(cfg); }
