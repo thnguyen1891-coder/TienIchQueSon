@@ -854,7 +854,7 @@
       };
       const head = ['STT', 'Mã BN', 'Bệnh nhân', 'Khoa', 'Dịch vụ', 'Giờ chỉ định', 'Người làm', 'Máy', 'Bắt đầu', 'Kết thúc', 'Số phút', 'Ghi chú'];
       const byTime = [...list].sort((a, b) => (a.bd ?? 1e9) - (b.bd ?? 1e9) || String(a.j.bn.TENBENHNHAN).localeCompare(String(b.j.bn.TENBENHNHAN), 'vi'));
-      const byPerson = [...list].sort((a, b) => (a.p ? staffName(a.p) : '?').localeCompare(b.p ? staffName(b.p) : '?', 'vi') || (a.bd ?? 1e9) - (b.bd ?? 1e9));
+      const byPerson = [...list].sort((a, b) => (!a.p - !b.p) || String(a.p ? staffName(a.p) : '').localeCompare(String(b.p ? staffName(b.p) : ''), 'vi') || (a.bd ?? 1e9) - (b.bd ?? 1e9));
       const aoa = arr => [[`LỊCH THỦ THUẬT NGÀY ${day.dmy}`], [], head, ...arr.map((x, i) => [i + 1, ...row(x)])];
       const fname = `Lich_thu_thuat_${day.iso}.xlsx`;
       const lib = typeof XLSX !== 'undefined' ? XLSX : window.XLSX;
