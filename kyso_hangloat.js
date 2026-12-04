@@ -1075,26 +1075,46 @@
   // ---------- Ký PHIẾU ĐIỀU TRỊ (trang Khám bệnh nội trú) ----------
   // Mỗi tờ điều trị có thể có nhiều y lệnh, mỗi y lệnh kết thúc bằng dòng "BSCKI.Tên bác sĩ" ->
   // đặt 1 khung chữ ký ngay PHÍA TRÊN mỗi dòng đó (vị trí thay đổi theo từng phiếu nên đọc từ PDF).
+  // "dd/mm/yyyy" -> số yyyymmdd để so sánh/sắp xếp ngày
+  const dmyKey = s => { const m = /(\d{2})\/(\d{2})\/(\d{4})/.exec(String(s || '')); return m ? +(m[3] + m[2] + m[1]) : 0; };
+  const PDT_MAX_DAYS = 62;
+  // Các ngày từ tu đến den (dd/mm/yyyy, tính cả 2 đầu), tối đa PDT_MAX_DAYS ngày
+  function daysBetween(tu, den) {
+    const p = s => { const [d, m, y] = s.split('/').map(Number); return new Date(y, m - 1, d); };
+    const f = d => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+    const out = [];
+    for (let d = p(tu), end = p(den); d <= end && out.length < PDT_MAX_DAYS; d.setDate(d.getDate() + 1)) out.push(f(d));
+    return out;
+  }
+  const pdtDays = opts => {
+    const ds = opts && opts.tu && opts.den ? daysBetween(opts.tu, opts.den) : [];
+    return ds.length ? ds : [todayVN()];
+  };
   const pdtSoPhieu = tr => cellText(tr, 'SO_PHIEU_DIEU_TRI') || cellText(tr, 'SO_PHIEU');
   const pdtRows = ks => findDocRows(ks).filter(tr => CODES.PDT.kh.test(cellText(tr, 'KY_HIEU_PHIEU')));
 
-  async function signPhieuDieuTri(ctx, ngay, dryRun) {
+  // days: các ngày cần ký ("dd/mm/yyyy", tăng dần) - chỉ ký phiếu có NGÀY TẠO nằm trong các ngày này, ký từ ngày cũ tới mới
+  async function signPhieuDieuTri(ctx, days, dryRun) {
     const results = [];
-    const tried = new Set();
-    let otherDays = null;
-    for (let guard = 0; guard < 40 && !stopRequested; guard++) {
+    const tried = new Set(), triedDays = new Set();
+    const want = new Set(days);
+    const rangeTxt = days.length > 1 ? `${days[0]} - ${days[days.length - 1]}` : days[0];
+    const dayOf = tr => (cellText(tr, 'NGAY_TAO_PHIEU').match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0];
+    let otherDays = null, finished = false;
+    for (let guard = 0; guard < 200 && !stopRequested; guard++) {
       const ks = await ensureKhac(ctx, CODES.PDT.tab);
       await waitGridStable(ctx);
       const rows = pdtRows(currentKySoFor(ctx) || ks);
       if (otherDays === null) {
-        otherDays = rows.filter(tr => cellText(tr, 'NGAY_TAO_PHIEU') !== ngay && rowStatus(tr) === 'todo')
+        otherDays = rows.filter(tr => !want.has(dayOf(tr)) && rowStatus(tr) === 'todo')
           .map(tr => `${pdtSoPhieu(tr)} (${cellText(tr, 'NGAY_TAO_PHIEU')})`);
-        if (otherDays.length) ctx.log(`  PĐT: bỏ qua phiếu khác ngày ${ngay}: ${otherDays.join(', ')}`);
+        if (otherDays.length) ctx.log(`  PĐT: bỏ qua phiếu ngoài ngày ${rangeTxt}: ${otherDays.join(', ')}`);
       }
-      const tr = rows.find(r => cellText(r, 'NGAY_TAO_PHIEU') === ngay && rowStatus(r) === 'todo' && !tried.has(pdtSoPhieu(r)));
-      if (!tr) break;
-      const so = pdtSoPhieu(tr);
-      tried.add(so);
+      const tr = rows.filter(r => want.has(dayOf(r)) && rowStatus(r) === 'todo' && !tried.has(pdtSoPhieu(r)))
+        .sort((a, b) => dmyKey(dayOf(a)) - dmyKey(dayOf(b)))[0];
+      if (!tr) { finished = true; break; }
+      const so = pdtSoPhieu(tr), ngay = dayOf(tr);
+      tried.add(so); triedDays.add(ngay);
       let r;
       try { r = await signPdtRow(ctx, tr, so, dryRun); }
       catch (e) {
@@ -1102,13 +1122,16 @@
         r = { code: 'PDT', result: 'error', note: `Phiếu ${so}: ${e.message}` };
         await closePdfNoSign();
       }
+      r.ngay = ngay;
       results.push(r);
-      ctx.log(`  PĐT: ${r.result === 'ok' ? '✅' : r.result === 'skip' ? '⏭' : '❌'} ${r.note}`);
+      ctx.log(`  PĐT: ${r.result === 'ok' ? '✅' : r.result === 'skip' ? '⏭' : '❌'} ${r.note}${days.length > 1 ? ` (ngày ${ngay})` : ''}`);
       if (dryRun) break;
     }
-    if (!tried.size) {
-      const r = { code: 'PDT', result: 'skip', note: `Không có phiếu điều trị ngày ${ngay} chưa ký` };
-      ctx.log(`  PĐT: ⏭ ${r.note}`);
+    // Ngày không còn phiếu chưa ký -> coi là xong (1 kết quả chung cho các ngày đó)
+    const none = finished ? days.filter(d => !triedDays.has(d)) : [];
+    if (!tried.size || (none.length && !dryRun)) {
+      const r = { code: 'PDT', result: 'skip', ngays: none, note: `Không có phiếu điều trị ${none.length === days.length ? 'ngày ' + rangeTxt : 'ngày ' + none.join(', ')} chưa ký` };
+      if (!tried.size) ctx.log(`  PĐT: ⏭ ${r.note}`);
       results.push(r);
     }
     return results;
@@ -1485,7 +1508,7 @@
         return [];
       }
       if (pdfCodes[0] === 'PDT') {
-        try { await signPhieuDieuTri(ctx, opts.ngay || todayVN(), true); }
+        try { await signPhieuDieuTri(ctx, pdtDays(opts), true); }
         catch (e) { if (e.message === 'Đã dừng') throw e; log(`  PĐT: ❌ ${e.message}`); }
         return [];
       }
@@ -1559,7 +1582,7 @@
       if (stopRequested) break;
       if (bkCode === 'PDT') {
         // signPhieuDieuTri tự ghi log từng phiếu
-        results.push(...await signPhieuDieuTri(ctx, opts.ngay || todayVN(), false));
+        results.push(...await signPhieuDieuTri(ctx, pdtDays(opts), false));
         continue;
       }
       if (bkCode === 'CLS') {
@@ -1597,7 +1620,7 @@
   const patKey = p => `${PAGE}|${p.phieu}|${normName(p.name)}`;
   // Các vị trí cần ký của 1 BN theo lựa chọn hiện tại
   const itemsFor = (codes, opts) => codes.flatMap(c =>
-    c === 'PDT' ? [`PDT:${opts.ngay || todayVN()}`]
+    c === 'PDT' ? pdtDays(opts).map(d => `PDT:${d}`)
       : c === 'CLS' || c === 'HSBA' ? [c]
       : CODES[c].pdf ? (opts.roles || ['NV', 'KT']).map(k => `${c}:${k}`)
         : [c]);
@@ -1618,13 +1641,20 @@
     const at = new Date().toLocaleString('vi-VN');
     const missing = [];
     for (const c of codes) {
-      if (c === 'PDT' || c === 'CLS' || c === 'HSBA') {
-        const it = c === 'PDT' ? `PDT:${opts.ngay || todayVN()}` : c;
-        const pr = rs.filter(r => r.code === c);
+      if (c === 'PDT') {
+        // Ghi nhớ theo TỪNG NGÀY: kết quả có r.ngay (1 phiếu), r.ngays (các ngày không còn phiếu) hoặc không có (lỗi chung)
+        const pr = rs.filter(r => r.code === 'PDT');
+        for (const d of pdtDays(opts)) {
+          const it = `PDT:${d}`;
+          const dr = pr.filter(r => r.ngay === d || (r.ngays || []).includes(d) || (!r.ngay && !r.ngays));
+          if (dr.length && dr.every(isDoneResult)) mine[it] = at;
+          else missing.push({ it, note: dr.filter(r => !isDoneResult(r)).map(r => r.note).join('; ') || 'Chưa chạy tới' });
+        }
+        continue;
+      }
+      if (c === 'CLS' || c === 'HSBA') {
         // CLS / Bệnh án: KHÔNG ghi nhớ "đã xong" (lượt sau vẫn kiểm tra tab), chỉ báo phiếu lỗi
-        if (c === 'CLS' || c === 'HSBA') { pr.filter(r => !isDoneResult(r)).forEach(r => missing.push({ it, note: r.note })); continue; }
-        if (pr.length && pr.every(isDoneResult)) mine[it] = at;
-        else missing.push({ it, note: pr.filter(r => !isDoneResult(r)).map(r => r.note).join('; ') || 'Chưa chạy tới' });
+        rs.filter(r => r.code === c && !isDoneResult(r)).forEach(r => missing.push({ it: c, note: r.note }));
         continue;
       }
       const r = rs.find(x => x.code === c);
@@ -1961,7 +1991,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.3)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.4)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -1994,36 +2024,54 @@
     const $ = s => panel.querySelector(s);
     const codesBox = $('.ksh-codes');
     const pageCodes = Object.keys(CODES).filter(codeOnThisPage);
-    const pdfBoxes = [];
+    // Mỗi loại phiếu 1 ô; phần tùy chọn riêng (ngày, vai trò) hiện NGAY DƯỚI ô của phiếu đó
+    const pdfBoxes = []; // các loại Bảng kê (dùng chung dòng "Vai trò bảng kê")
+    const isBk = code => CODES[code].pdf && !['PDT', 'CLS', 'HSBA'].includes(code);
+    const lastBk = pageCodes.filter(isBk).pop();
+    const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    let bkRoles = null;
     pageCodes.forEach(code => {
       const lb = document.createElement('label');
       lb.innerHTML = `<input type="checkbox" value="${code}" ${DEFAULT_CODES.includes(code) ? 'checked' : ''}> ${CODES[code].label}`;
       codesBox.appendChild(lb);
-      if (CODES[code].pdf && code !== 'PDT') pdfBoxes.push(lb.querySelector('input'));
+      if (isBk(code)) pdfBoxes.push(lb.querySelector('input'));
+      if (code === 'PDT') {
+        // Tờ điều trị tạo ngày nào thì ký ngày đó: chỉ ký phiếu có NGÀY TẠO trong khoảng chọn (mặc định hôm nay)
+        const iso = isoOf(new Date());
+        const day = document.createElement('div');
+        day.className = 'ksh-roles';
+        day.innerHTML = `Ngày tạo phiếu từ <input type="date" class="ksh-tu" value="${iso}"> đến <input type="date" class="ksh-den" value="${iso}">` +
+          ` <button type="button" class="ksh-homnay" title="Đặt lại cả 2 ngày về hôm nay">Hôm nay</button>`;
+        codesBox.appendChild(day);
+        const tu = day.querySelector('.ksh-tu'), den = day.querySelector('.ksh-den');
+        // Giữ "từ" <= "đến"
+        tu.addEventListener('change', () => { if (tu.value && den.value < tu.value) den.value = tu.value; });
+        den.addEventListener('change', () => { if (den.value && tu.value > den.value) tu.value = den.value; });
+        day.querySelector('.ksh-homnay').addEventListener('click', () => {
+          tu.value = den.value = isoOf(new Date());
+          codesBox.dispatchEvent(new Event('change'));
+        });
+      }
+      if (code === 'HSBA') {
+        // Vai trò ký vỏ bệnh án (mỗi trang 1 nhóm); mặc định: BS làm bệnh án (T2) + BS điều trị (T3)
+        const hr = document.createElement('div');
+        hr.className = 'ksh-roles';
+        hr.innerHTML = 'Vai trò: ' + Object.keys(HSBA_ROLES).map(k =>
+          `<label><input type="checkbox" class="ksh-hrole" value="${k}" ${HSBA_ROLES[k].def ? 'checked' : ''}> ${HSBA_ROLES[k].label}</label>`).join(' ');
+        codesBox.appendChild(hr);
+      }
+      if (code === lastBk) {
+        // 1 dòng chọn vai trò dùng chung cho các loại Bảng kê, đặt dưới ô bảng kê (cuối cùng)
+        bkRoles = document.createElement('div');
+        bkRoles.className = 'ksh-roles';
+        bkRoles.innerHTML = 'Vai trò: ' + Object.keys(BK_ROLES).map(k =>
+          // Trang Khám bệnh nội trú (khoa lâm sàng): mặc định chỉ ký NGƯỜI LẬP BẢNG KÊ (Nhân viên lập phiếu)
+          `<label><input type="checkbox" class="ksh-role" value="${k}" ${IS_PDT && k !== 'NV' ? '' : 'checked'}> ${BK_ROLES[k].label}</label>`).join(' ');
+        codesBox.appendChild(bkRoles);
+      }
     });
-    if (IS_PDT) {
-      // Tờ điều trị tạo ngày nào thì ký ngày đó: chỉ ký phiếu có NGÀY TẠO đúng ngày chọn (mặc định hôm nay)
-      const d = new Date();
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const day = document.createElement('div');
-      day.className = 'ksh-roles';
-      day.innerHTML = `Ngày tạo phiếu: <input type="date" class="ksh-ngay" value="${iso}"> <span style="color:#666">(chỉ ký phiếu tạo đúng ngày này)</span>`;
-      codesBox.appendChild(day);
-      // Vai trò ký vỏ bệnh án (mỗi trang 1 nhóm); mặc định: BS làm bệnh án (T2) + BS điều trị (T3)
-      const hr = document.createElement('div');
-      hr.className = 'ksh-roles';
-      hr.innerHTML = 'Vai trò bệnh án: ' + Object.keys(HSBA_ROLES).map(k =>
-        `<label><input type="checkbox" class="ksh-hrole" value="${k}" ${HSBA_ROLES[k].def ? 'checked' : ''}> ${HSBA_ROLES[k].label}</label>`).join(' ');
-      codesBox.appendChild(hr);
-    }
     if (pdfBoxes.length) {
-      // 1 dòng chọn vai trò dùng chung cho các loại Bảng kê
-      const roles = document.createElement('div');
-      roles.className = 'ksh-roles';
-      roles.innerHTML = 'Ký vai trò: ' + Object.keys(BK_ROLES).map(k =>
-        // Trang Khám bệnh nội trú (khoa lâm sàng): mặc định chỉ ký NGƯỜI LẬP BẢNG KÊ (Nhân viên lập phiếu)
-        `<label><input type="checkbox" class="ksh-role" value="${k}" ${IS_PDT && k !== 'NV' ? '' : 'checked'}> ${BK_ROLES[k].label}</label>`).join(' ');
-      codesBox.appendChild(roles);
+      const roles = bkRoles;
       // Tích vai trò mà chưa tích loại bảng kê nào -> tự tích loại bảng kê đầu tiên
       roles.addEventListener('change', () => {
         if (roles.querySelector('.ksh-role:checked') && !pdfBoxes.some(b => b.checked)) pdfBoxes[0].checked = true;
@@ -2051,11 +2099,14 @@
     };
     // Lựa chọn hiện tại: loại phiếu, vai trò bảng kê, ngày phiếu điều trị
     function readSel() {
-      const codes = Array.from(codesBox.querySelectorAll('input:checked:not(.ksh-role):not(.ksh-ngay)')).map(c => c.value).filter(c => CODES[c] && codeOnThisPage(c));
+      const codes = Array.from(codesBox.querySelectorAll('input[type="checkbox"]:checked:not(.ksh-role):not(.ksh-hrole)')).map(c => c.value).filter(c => CODES[c] && codeOnThisPage(c));
       const roles = Array.from(panel.querySelectorAll('.ksh-role:checked')).map(c => c.value);
-      const v = (panel.querySelector('.ksh-ngay')?.value || '').split('-');
-      const ngay = v.length === 3 ? `${v[2]}/${v[1]}/${v[0]}` : '';
-      return { codes, roles, ngay };
+      return { codes, roles, ...readRange() };
+    }
+    // Khoảng ngày tạo phiếu điều trị -> { tu, den } dạng dd/mm/yyyy ('' nếu chưa chọn)
+    function readRange() {
+      const vn = s => { const v = String(s || '').split('-'); return v.length === 3 ? `${v[2]}/${v[1]}/${v[0]}` : ''; };
+      return { tu: vn(panel.querySelector('.ksh-tu')?.value), den: vn(panel.querySelector('.ksh-den')?.value) };
     }
     const checked = () => Array.from(panel.querySelectorAll('.ksh-list input:checked')).map(c => patients[+c.dataset.i]);
     const updateCount = () => { $('.ksh-count').textContent = `${checked().length}/${patients.length} BN`; };
@@ -2151,15 +2202,20 @@
       if (findKySoScope()) { alert('Hãy đóng cửa sổ Ký số đang mở trước.'); return; }
       const roles = Array.from(panel.querySelectorAll('.ksh-role:checked')).map(c => c.value);
       if (codes.some(c => CODES[c].pdf && c !== 'PDT') && !roles.length) { alert('Chọn vai trò ký Bảng kê: Nhân viên lập phiếu và/hoặc Kế toán.'); return; }
-      let ngay = '';
+      const { tu, den } = readRange();
+      let ngayTxt = '';
       if (codes.includes('PDT')) {
-        const v = (panel.querySelector('.ksh-ngay')?.value || '').split('-');
-        if (v.length !== 3) { alert('Chọn ngày tạo phiếu điều trị cần ký.'); return; }
-        ngay = `${v[2]}/${v[1]}/${v[0]}`;
-        if (!dryRun && ngay !== todayVN() && !confirm(`Ngày đang chọn (${ngay}) KHÁC hôm nay (${todayVN()}).\nVẫn ký phiếu điều trị tạo ngày ${ngay}?`)) return;
+        if (!tu || !den) { alert('Chọn ngày tạo phiếu điều trị cần ký (từ ngày - đến ngày).'); return; }
+        if (dmyKey(tu) > dmyKey(den)) { alert('"Từ ngày" phải trước hoặc bằng "Đến ngày".'); return; }
+        const days = daysBetween(tu, den);
+        if (days[days.length - 1] !== den) { alert(`Chỉ ký tối đa ${PDT_MAX_DAYS} ngày mỗi lượt. Thu hẹp khoảng ngày lại.`); return; }
+        if (dmyKey(den) > dmyKey(todayVN())) { alert(`"Đến ngày" (${den}) sau hôm nay (${todayVN()}).`); return; }
+        ngayTxt = tu === den ? `ngày ${tu}` : `từ ${tu} đến ${den} (${days.length} ngày)`;
+        if (!dryRun && (tu !== todayVN() || den !== todayVN()) &&
+          !confirm(`Khoảng ngày đang chọn KHÁC hôm nay (${todayVN()}).\nVẫn ký phiếu điều trị tạo ${ngayTxt}?`)) return;
       }
       const hrolesPre = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
-      const desc = codes.map(c => c === 'PDT' ? `Phiếu điều trị tạo ngày ${ngay}`
+      const desc = codes.map(c => c === 'PDT' ? `Phiếu điều trị tạo ${ngayTxt}`
         : c === 'CLS' ? 'Cận lâm sàng (mọi phiếu chưa ký)'
           : c === 'HSBA' ? `Bệnh án (${hrolesPre.map(k => HSBA_ROLES[k].label).join(' + ')})`
             : CODES[c].pdf ? `${CODES[c].label.replace(/ \(ký trên PDF\)/, '')} (${roles.map(k => BK_ROLES[k].label).join(' + ')})` : c).join(', ');
@@ -2167,7 +2223,7 @@
       $('.ksh-log').innerHTML = '';
       const hroles = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
       if (codes.includes('HSBA') && !hroles.length) { alert('Chọn ít nhất 1 vai trò ký bệnh án.'); return; }
-      run(list, codes, dryRun, ui, { roles, ngay, hroles, skipDone: $('.ksh-skipdone').checked });
+      run(list, codes, dryRun, ui, { roles, tu, den, hroles, skipDone: $('.ksh-skipdone').checked });
     };
     $('.ksh-dry').addEventListener('click', () => start(true));
     $('.ksh-start').addEventListener('click', () => start(false));
