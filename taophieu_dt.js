@@ -85,6 +85,39 @@
     return null;
   }
 
+  // ---- Bác sĩ: người đang đăng nhập + tên theo mã (danh sách BS của khoa) ----
+  function currentDoctor() {
+    const m = /^\s*(\d{5,})\s*-\s*(.+)$/.exec(document.querySelector('a.mau')?.textContent || '');
+    return m ? { id: m[1], name: m[2].trim() } : { id: '', name: '' };
+  }
+  let bsMap = null, bsKhoa = '';
+  async function bsNames() {
+    const khoa = $id('danhmuc_phongban')?.value || '';
+    if (bsMap && bsKhoa === khoa) return bsMap;
+    bsMap = new Map(); bsKhoa = khoa;
+    try {
+      const j = await (await fetch(`laybacsi_theokhoa?khoa=${encodeURIComponent(khoa)}`, { credentials: 'include' })).json();
+      (Array.isArray(j) ? j : []).forEach(x => bsMap.set(String(x.MA_NHANVIEN), String(x.TEN_NHANVIEN || '').trim()));
+    } catch (_) {}
+    const me = currentDoctor();
+    if (me.id && !bsMap.has(me.id)) bsMap.set(me.id, me.name);
+    return bsMap;
+  }
+  const bsShort = (map, id) => {
+    const n = (map && map.get(String(id))) || '';
+    return n ? n.replace(/^(BS|ThS|BSCKI|BSCKII|CNXN|CN|YS|ĐD)[\w.]*\s*/i, '').replace(/^[A-ZĐ]{2,}\.\s*/, '') : (id ? `mã ${id}` : '?');
+  };
+  // Phiếu mới nhất của 1 BN (đọc API, không cần chọn BN): ngày, STT, người lập tờ điều trị
+  async function lastPdt(p) {
+    if (!p.sttBenhan) return null;
+    const u = `noitru_ds_dotdieutri?stt_benhan=${encodeURIComponent(p.sttBenhan)}&stt_dotdieutri=${encodeURIComponent(p.sttDot || '1')}` +
+      '&dvtt=49008&_search=false&rows=100000&page=1&sidx=&sord=asc';
+    const j = await (await fetch(u, { credentials: 'include' })).json();
+    const a = (Array.isArray(j) ? j : (j && j.rows) || []).map(x => ({ ngay: parseDmy(x.NGAY_LAP), stt: String(x.STT_DIEUTRI), nguoi: String(x.TDT_NGUOILAP || x.NHANVIEN_TAOPHIEU || '') }))
+      .filter(x => x.ngay).sort((a, b) => b.ngay - a.ngay || +b.stt - +a.stt);
+    return a.length ? { ...a[0], n: a.length } : { n: 0 };
+  }
+
   // ---- Thuốc / vật tư của 1 phiếu: đọc qua đường HIS dùng cho hộp "Dùng toa cũ" (chỉ đọc) ----
   const toaCache = new Map();
   async function toaOf(p, stt) {
@@ -510,6 +543,15 @@
     await selectPatient(p);
     const rows = pdtRows();
     if (!rows.length) return { st: 'skip', note: 'Chưa có phiếu điều trị nào -> tạo tay phiếu đầu tiên' };
+    // Chống tạo nhầm BN của bác sĩ khác: phiếu gần nhất phải do chính bạn lập
+    if (copy.onlyMine) {
+      const me = currentDoctor();
+      const lt = rows.slice().sort((a, b) => parseDmy(b.ngay) - parseDmy(a.ngay) || +b.stt - +a.stt)[0];
+      const who = cell(lt.tr, 'TDT_NGUOILAP');
+      if (me.id && who && who !== me.id) {
+        return { st: 'skip', note: `Phiếu gần nhất (${lt.ngay}, phiếu ${lt.stt}) do BS ${bsShort(await bsNames(), who)} lập -> không phải BN của bạn, bỏ qua (bỏ tick "Chỉ BN của tôi" nếu cần tạo)` };
+      }
+    }
     const last = rows.map(x => parseDmy(x.ngay)).reduce((a, b) => (b > a ? b : a));
     const plan = Array.from({ length: n }, (_, i) => addDays(last, i + 1)).filter(d => !maxD || d <= maxD).map(fmtDmy);
     if (!plan.length) return { st: 'skip', note: `Phiếu mới nhất đã tới ${fmtDmy(last)} (giới hạn ${fmtDmy(maxD)}) -> không tạo thêm` };
@@ -584,13 +626,14 @@
         Chép từ phiếu ngày trước: <label><input type="checkbox" class="tp-yl" checked> Y lệnh + giờ lập</label>
         <label><input type="checkbox" class="tp-th" checked> Toa thuốc</label>
         <label><input type="checkbox" class="tp-vt" checked> Vật tư y tế</label>
-        <div class="tp-dyrow">Toa Đông Y: <select class="tp-dysrc">
+        <div class="tp-dyrow"><label title="Chỉ tick khi khoa dùng thuốc Đông Y (thuốc thang). Lựa chọn được nhớ trên máy này."><input type="checkbox" class="tp-dy"> Toa Đông Y</label>
+          <span class="tp-dyopt"><select class="tp-dysrc">
           <option value="prev" title="Dùng toa cũ: chép toa Đông Y đúng kho + số thang của phiếu nguồn; phiếu nguồn không có thì bỏ qua">theo phiếu trước</option>
-          <option value="bt" title="Lấy bài thuốc mẫu của BV: số lượng mỗi vị = lượng trong bài x số thang">theo bài thuốc</option>
-          <option value="off">không lấy</option></select>
+          <option value="bt" title="Lấy bài thuốc mẫu của BV: số lượng mỗi vị = lượng trong bài x số thang">theo bài thuốc</option></select>
           <span class="tp-btbox"><select class="tp-bt"><option value="">(đang tải...)</option></select>
-          x <input type="number" class="tp-thang" min="1" max="60" value="1"> thang, kho <select class="tp-dykho"></select></span></div></div>
-      <div class="tp-bar"><label><input type="checkbox" class="tp-all"> Chọn tất cả</label><span class="tp-count"></span><button type="button" class="tp-reload">↻ Tải lại DS</button></div>
+          x <input type="number" class="tp-thang" min="1" max="60" value="1"> thang, kho <select class="tp-dykho"></select></span></span></div></div>
+      <div class="tp-bar"><label><input type="checkbox" class="tp-all"> Chọn tất cả</label>
+        <label title="Ẩn BN có phiếu điều trị gần nhất do bác sĩ khác lập; khi chạy cũng kiểm tra lại và bỏ qua BN đó"><input type="checkbox" class="tp-mine" checked> Chỉ BN của tôi</label><span class="tp-count"></span><button type="button" class="tp-reload">↻ Tải lại DS</button></div>
       <div class="tp-list"></div>
       <div class="tp-actions">
         <button type="button" class="tp-dry" title="Chọn từng BN, xem phiếu mới nhất và ngày sẽ tạo - KHÔNG tạo">Xem trước</button>
@@ -608,10 +651,13 @@
     const DY_KEY = 'taoPdtDongY';
     let dySaved = {};
     const dySave = () => {
-      dySaved = { src: $('.tp-dysrc').value, bt: $('.tp-bt').value || dySaved.bt || '', thang: $('.tp-thang').value, kho: $('.tp-dykho').value || dySaved.kho || '' };
+      dySaved = { on: $('.tp-dy').checked, src: $('.tp-dysrc').value, bt: $('.tp-bt').value || dySaved.bt || '', thang: $('.tp-thang').value, kho: $('.tp-dykho').value || dySaved.kho || '' };
       try { chrome.storage.local.set({ [DY_KEY]: dySaved }); } catch (_) {}
     };
-    const dySync = () => { $('.tp-btbox').style.display = $('.tp-dysrc').value === 'bt' ? '' : 'none'; };
+    const dySync = () => {
+      $('.tp-dyopt').style.display = $('.tp-dy').checked ? '' : 'none';
+      $('.tp-btbox').style.display = $('.tp-dysrc').value === 'bt' ? '' : 'none';
+    };
     const btTip = async () => {
       const ma = $('.tp-bt').value;
       $('.tp-bt').title = '';
@@ -637,12 +683,14 @@
     try {
       chrome.storage.local.get(DY_KEY, r => {
         dySaved = (r && r[DY_KEY]) || {};
+        $('.tp-dy').checked = dySaved.on === true; // mặc định KHÔNG lấy toa Đông Y
         if (dySaved.src && $('.tp-dysrc').querySelector(`option[value="${dySaved.src}"]`)) $('.tp-dysrc').value = dySaved.src;
         if (+dySaved.thang >= 1) $('.tp-thang').value = dySaved.thang;
         dySync();
       });
     } catch (_) {}
     dySync();
+    $('.tp-dy').addEventListener('change', () => { dySync(); dySave(); });
     $('.tp-dysrc').addEventListener('change', () => { dySync(); dySave(); });
     $('.tp-bt').addEventListener('change', () => { btTip(); dySave(); });
     $('.tp-thang').addEventListener('change', dySave);
@@ -672,21 +720,73 @@
       tip();
       item.appendChild(box);
     };
+    // Thông tin phiếu mới nhất từng BN: rowId -> { ngay, stt, nguoi, n } (null = chưa đọc / lỗi)
+    const infos = new Map();
+    let renderSeq = 0;
+    const itemOf = p => panel.querySelector(`.tp-item[data-row="${CSS.escape(p.rowId)}"]`);
+    const isOther = p => { const x = infos.get(p.rowId), me = currentDoctor().id; return !!(x && x.nguoi && me && x.nguoi !== me); };
+    const applyMine = () => {
+      const only = $('.tp-mine').checked;
+      patients.forEach(p => {
+        const it = itemOf(p); if (!it) return;
+        const hide = only && isOther(p);
+        it.style.display = hide ? 'none' : '';
+        if (hide) { const c = it.querySelector('input'); if (c) c.checked = false; }
+      });
+      count();
+    };
+    const showInfo = (p, bm) => {
+      const it = itemOf(p); if (!it) return;
+      const s = it.querySelector('.tp-info'); const x = infos.get(p.rowId);
+      if (!s) return;
+      if (!x) { s.textContent = '...'; s.className = 'tp-info'; return; }
+      if (!x.n) { s.textContent = 'chưa có phiếu'; s.className = 'tp-info none'; s.title = ''; return; }
+      const d = x.ngay, t = today();
+      const me = currentDoctor().id;
+      s.textContent = `đến ${fmtDmy(d).slice(0, 5)} · ${x.nguoi === me ? 'tôi' : bsShort(bm, x.nguoi)}`;
+      s.className = 'tp-info' + (d < t ? ' late' : d > t ? ' ahead' : '') + (me && x.nguoi && x.nguoi !== me ? ' other' : '');
+      s.title = `Phiếu mới nhất: ${fmtDmy(d)} (phiếu ${x.stt}, có ${x.n} phiếu) - người lập tờ điều trị: ${(bm && bm.get(x.nguoi)) || x.nguoi || '?'}` +
+        (d < t ? '\nCHƯA có phiếu hôm nay' : '');
+    };
+    const loadInfos = async () => {
+      const seq = ++renderSeq;
+      const list = patients.slice();
+      const bm = await bsNames();
+      let k = 0;
+      const worker = async () => {
+        while (k < list.length) {
+          const p = list[k++];
+          if (seq !== renderSeq) return;
+          try { infos.set(p.rowId, await lastPdt(p)); } catch (_) { infos.delete(p.rowId); }
+          if (seq !== renderSeq) return;
+          showInfo(p, bm);
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+      if (seq === renderSeq) applyMine();
+    };
     const render = () => {
       patients = patientRows();
+      infos.clear();
       $('.tp-list').innerHTML = patients.length ? '' : '<div style="color:#888;padding:6px 0">Chưa có BN (chọn "ĐT có giường" / "ĐT không giường" trên HIS rồi bấm ↻)</div>';
       patients.forEach((p, i) => {
         const item = document.createElement('div');
         item.className = 'tp-item';
         item.dataset.row = p.rowId;
-        item.innerHTML = `<label><input type="checkbox" data-i="${i}"> <span>${esc(p.ma)}</span> ${esc(p.name)}</label>`;
+        item.innerHTML = `<div class="tp-line"><label><input type="checkbox" data-i="${i}"> <span>${esc(p.ma)}</span> ${esc(p.name)}</label><b class="tp-info">...</b></div>`;
         $('.tp-list').appendChild(item);
         if (previews.has(p.rowId)) showSrc(p, previews.get(p.rowId));
       });
       $('.tp-all').checked = false; count();
+      loadInfos();
     };
     const checked = () => Array.from(panel.querySelectorAll('.tp-list input:checked')).map(c => patients[+c.dataset.i]).filter(Boolean);
-    const count = () => { $('.tp-count').textContent = `${checked().length}/${patients.length} BN`; };
+    const count = () => {
+      const vis = patients.filter(p => { const it = itemOf(p); return it && it.style.display !== 'none'; }).length;
+      const late = patients.filter(p => { const x = infos.get(p.rowId), it = itemOf(p); return x && x.n && x.ngay < today() && it && it.style.display !== 'none'; }).length;
+      $('.tp-count').textContent = `${checked().length}/${vis} BN` + (vis < patients.length ? ` (ẩn ${patients.length - vis} BN BS khác)` : '') +
+        (late ? ` · ${late} BN chưa có phiếu hôm nay` : '');
+    };
     const log = m => { const d = document.createElement('div'); d.textContent = m; $('.tp-log').appendChild(d); $('.tp-log').scrollTop = 1e9; };
     const status = m => { $('.tp-status').textContent = m; };
     let armed = 0;
@@ -700,7 +800,11 @@
     });
     $('.tp-x').addEventListener('click', () => { panel.style.display = 'none'; });
     $('.tp-reload').addEventListener('click', render);
-    $('.tp-all').addEventListener('change', e => { panel.querySelectorAll('.tp-list input').forEach(c => { c.checked = e.target.checked; }); count(); });
+    $('.tp-all').addEventListener('change', e => {
+      panel.querySelectorAll('.tp-item').forEach(it => { const c = it.querySelector('input'); if (c) c.checked = e.target.checked && it.style.display !== 'none'; });
+      count();
+    });
+    $('.tp-mine').addEventListener('change', () => { applyMine(); disarm(); });
     $('.tp-list').addEventListener('change', () => { count(); disarm(); });
     $('.tp-opt').addEventListener('change', disarm);
     $('.tp-stop').addEventListener('click', () => { stop = true; status('Đang dừng sau bước hiện tại...'); });
@@ -711,12 +815,12 @@
       if (!list.length) { disarm(); status('Chọn ít nhất 1 bệnh nhân.'); return; }
       const n = +$('.tp-n').value || 1;
       const maxD = $('.tp-max').value ? new Date($('.tp-max').value + 'T00:00:00') : null;
-      const dySrc = $('.tp-dysrc').value;
-      const copy = { ylenh: $('.tp-yl').checked, thuoc: $('.tp-th').checked, vattu: $('.tp-vt').checked, dongy: dySrc === 'prev' };
+      const dySrc = $('.tp-dy').checked ? $('.tp-dysrc').value : 'off';
+      const copy = { ylenh: $('.tp-yl').checked, thuoc: $('.tp-th').checked, vattu: $('.tp-vt').checked, dongy: dySrc === 'prev', onlyMine: $('.tp-mine').checked };
       if (dySrc === 'bt') {
         const o = $('.tp-bt').selectedOptions[0];
         const thang = parseInt($('.tp-thang').value, 10);
-        if (!o || !o.value) { disarm(); status('Chọn bài thuốc Đông Y (hoặc đổi "Toa Đông Y" sang "theo phiếu trước"/"không lấy").'); return; }
+        if (!o || !o.value) { disarm(); status('Chọn bài thuốc Đông Y (hoặc đổi sang "theo phiếu trước", hoặc bỏ tick Toa Đông Y).'); return; }
         if (!(thang >= 1 && thang <= 60)) { disarm(); status('Số thang phải từ 1 đến 60.'); return; }
         copy.dyBt = { ma: o.value, ten: o.textContent.trim() };
         copy.dyThang = thang;
@@ -753,7 +857,10 @@
             const r = await processPatient(p, n, dry, log, maxD, copy, srcChoice.get(p.rowId) || '');
             log(`  ${r.st === 'ok' ? '✅' : r.st === 'dry' ? '🔎' : '⏭'} ${r.note}`);
             if (dry && r.cands) { previews.set(p.rowId, r); showSrc(p, r); }
-            if (r.st === 'ok') { previews.delete(p.rowId); srcChoice.delete(p.rowId); showSrc(p, null); }
+            if (r.st === 'ok') {
+              previews.delete(p.rowId); srcChoice.delete(p.rowId); showSrc(p, null);
+              try { infos.set(p.rowId, await lastPdt(p)); showInfo(p, await bsNames()); count(); } catch (_) {}
+            }
             if (r.st === 'ok') sum.ok++; else sum.skip++;
           } catch (e) {
             sum.err++; sum.failed.push(`${p.name}: ${e.message}`);
@@ -777,7 +884,7 @@
     #bhyt-tpdt-launch { position: fixed; left: 280px; bottom: 12px; z-index: 2147483000; padding: 6px 12px; font: bold 12px Arial;
       color: #fff; background: #6a1b9a; border: 1px solid #4a148c; border-radius: 4px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
     #bhyt-tpdt-panel { display: none; flex-direction: column; position: fixed; left: 12px; bottom: 48px; z-index: 2147483000;
-      width: 440px; max-width: calc(100vw - 24px); max-height: calc(100vh - 60px); box-sizing: border-box; background: #fff;
+      width: 490px; max-width: calc(100vw - 24px); max-height: calc(100vh - 60px); box-sizing: border-box; background: #fff;
       border: 1px solid #6a1b9a; border-radius: 6px; font: 12px Arial; color: #222; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
     #bhyt-tpdt-panel > * { flex-shrink: 0; }
     #bhyt-tpdt-panel .tp-head { display: flex; justify-content: space-between; padding: 6px 10px; background: #6a1b9a; color: #fff; border-radius: 5px 5px 0 0; }
@@ -791,6 +898,13 @@
     #bhyt-tpdt-panel .tp-list { flex-shrink: 1; overflow: auto; max-height: 38vh; min-height: 80px; padding: 4px 10px; border-bottom: 1px solid #ddd; }
     #bhyt-tpdt-panel .tp-src { margin: 0 0 4px 22px; color: #4a148c; white-space: nowrap; }
     #bhyt-tpdt-panel .tp-src select { max-width: 330px; font: 12px Arial; }
+    #bhyt-tpdt-panel .tp-line { display: flex; align-items: center; gap: 6px; }
+    #bhyt-tpdt-panel .tp-line label { flex: 1; min-width: 0; }
+    #bhyt-tpdt-panel .tp-info { flex: none; font-weight: normal; font-size: 11px; color: #2e7d32; white-space: nowrap; }
+    #bhyt-tpdt-panel .tp-info.late { color: #c62828; font-weight: bold; }
+    #bhyt-tpdt-panel .tp-info.ahead { color: #1565c0; }
+    #bhyt-tpdt-panel .tp-info.none { color: #999; }
+    #bhyt-tpdt-panel .tp-info.other { background: #fff3e0; border-radius: 3px; padding: 0 3px; }
     #bhyt-tpdt-panel .tp-list label { display: block; padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #bhyt-tpdt-panel .tp-list span { display: inline-block; min-width: 72px; color: #666; }
     #bhyt-tpdt-panel .tp-actions { display: flex; gap: 6px; padding: 6px 10px; }
