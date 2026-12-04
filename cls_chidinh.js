@@ -90,13 +90,13 @@
   // ---- 3 loại CLS: id nút / lưới / cột trên HIS ----
   const TYPES = {
     xn: { label: 'Xét nghiệm', short: 'XN', open: 'xetnghiem_bt', them: 'them_xn', luu: 'luu_xn', xoa: 'xoa_xn', dong: 'dong_xn',
-      grids: ['list_xn_bhyt', 'list_xn_yeucau'], phieu: 'list_xn_phieu', chon: 'list_xn_chon', so: 'sophieuxn', grpSel: 'phongxn', soCol: 'SO_PHIEU_XN', grpCol: 'MA_PHONG_XN',
+      grids: ['list_xn_bhyt', 'list_xn_yeucau'], phieu: 'list_xn_phieu', chon: 'list_xn_chon', so: 'sophieuxn', grpSel: 'phongxn', soCol: 'SO_PHIEU_XN', grpCol: 'MA_PHONG_XN', gio: 'giochidinhxn',
       ma: 'MA_XN', ten: 'TEN_XN', loai: 'TEN_LOAI_XN', gia: 'GIA_XN' },
     cdha: { label: 'Chẩn đoán hình ảnh', short: 'CĐHA', open: 'cdha_bt', them: 'them_cdha', luu: 'luu_cdha', xoa: 'xoa_cdha', dong: 'dong_cdha',
-      grids: ['list_cdha_bhyt', 'list_cdha_yeucau'], phieu: 'list_cdha_phieu', chon: 'list_cdha_chon', so: 'sophieucdha', grpSel: 'phongcdha', soCol: 'SO_PHIEU_CDHA', grpCol: 'MA_PHONG_CDHA',
+      grids: ['list_cdha_bhyt', 'list_cdha_yeucau'], phieu: 'list_cdha_phieu', chon: 'list_cdha_chon', so: 'sophieucdha', grpSel: 'phongcdha', soCol: 'SO_PHIEU_CDHA', grpCol: 'MA_PHONG_CDHA', gio: 'giocdha',
       ma: 'MA_CDHA', ten: 'TEN_CDHA', loai: 'TEN_LOAI_CDHA', gia: 'GIA_CDHA' },
     tt: { label: 'Thủ thuật - PT - VLTL', short: 'TT', open: 'ttpt_bt', them: 'them_ttpt', luu: 'luu_ttpt', xoa: 'xoa_ttpt', dong: 'dong_ttpt',
-      grids: ['list_ttpt_bhyt', 'list_ttpt_yeucau'], phieu: 'list_ttpt_phieu', chon: 'list_ttpt_chon', so: 'sophieuttpt', grpSel: 'loaittpt', soCol: 'SO_PHIEU_DICHVU', grpCol: 'MA_LOAI_DICHVU',
+      grids: ['list_ttpt_bhyt', 'list_ttpt_yeucau'], phieu: 'list_ttpt_phieu', chon: 'list_ttpt_chon', so: 'sophieuttpt', grpSel: 'loaittpt', soCol: 'SO_PHIEU_DICHVU', grpCol: 'MA_LOAI_DICHVU', gio: 'giochidinhttpt',
       ma: 'MA_DV', ten: 'TEN_DV', loai: 'TEN_LOAIHINH', gia: 'GIA_DV' }
   };
   const TT_LOAI = ['TT', 'PT', 'VLTL', 'SAN']; // bỏ "KHÔNG SỬ DỤNG", "Thăm dò chức năng (không dùng)"
@@ -170,6 +170,50 @@
     await sleep(1200);
   }
 
+  // ---- Giờ chỉ định: 1 bác sĩ không chỉ định trùng giờ:phút cho 1 BN ----
+  // Đọc giờ của MỌI phiếu CLS (XN/CĐHA/TTPT) trên các phiếu điều trị CÙNG NGÀY của BN (chỉ đọc) -> tránh trùng phút
+  const toMin = hm => { const m = /^(\d{1,2}):(\d{2})/.exec(String(hm || '')); return m ? +m[1] * 60 + +m[2] : null; };
+  const fmtMin = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+  function patientKeys() {
+    const name = norm($id('hoten')?.value);
+    const grid = $id('gbox_list_benhnhan');
+    const row = grid && Array.from(grid.querySelectorAll('tr.jqgrow')).find(r => {
+      const sb = r.querySelector('td[aria-describedby="list_benhnhan_STT_BENHAN"]');
+      return sb && Array.from(r.cells).some(td => norm(td.textContent) === name);
+    });
+    const hid = c => (row?.querySelector(`td[aria-describedby="list_benhnhan_${c}"]`)?.textContent || '').trim();
+    return { sttBenhan: hid('STT_BENHAN'), sttDot: hid('STT_DOTDIEUTRI') || '1' };
+  }
+  const tdtTime = stt => { const x = pdtRows().find(r => r.stt === stt); return x ? (cell(x.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}/) || [''])[0] : ''; };
+  const ngayOf = stt => (pdtRows().find(r => r.stt === stt) || {}).ngay || '';
+  // -> Map phút -> "số phiếu (giờ)"
+  async function usedTimes(ngay) {
+    const c = ctx(), k = patientKeys();
+    const d = parseDmy(ngay);
+    const used = new Map();
+    if (!d || !k.sttBenhan || !c.svv) return used;
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const P = '&_search=false&rows=1000000&page=1&sidx=&sord=asc';
+    const eps = ['noitru_xetnghiem_ds_phieuxetnghiem_svv', 'noitru_cdha_ds_phieu_svv', 'noitru_ttpt_ds_phieu_svv'];
+    const jobs = [];
+    for (const r of pdtRows().filter(x => x.ngay === ngay)) {
+      for (const ep of eps) jobs.push(getJson(`${ep}?url=${conv([r.stt, k.sttBenhan, k.sttDot, DVTT, ymd, c.svv, c.dt])}${P}`).catch(() => []));
+    }
+    for (const rows of await Promise.all(jobs)) {
+      for (const x of rows) {
+        const m = toMin(x.GIO_CHI_DINH);
+        if (m == null) continue;
+        const so = x.SO_PHIEU_XN || x.SO_PHIEU_CDHA || x.SO_PHIEU_DICHVU || '';
+        used.set(m, `${so} (${String(x.GIO_CHI_DINH).slice(0, 5)}${x.TEN_NHANVIEN ? ' - ' + x.TEN_NHANVIEN : ''})`);
+      }
+    }
+    return used;
+  }
+  // Phút trống đầu tiên >= from
+  const freeFrom = (from, used) => { let m = from; while (used.has(m) && m < 1439) m++; return used.has(m) ? null : m; };
+  // Gợi ý: giờ lập tờ điều trị + 5 phút, lùi tới phút chưa dùng
+  const suggestTime = (stt, used) => { const b = toMin(tdtTime(stt)); return b == null ? null : freeFrom(Math.min(b + 5, 1439), used); };
+
   // ---- Lưới trong hộp CLS ----
   const rowsOf = g => Array.from(document.querySelectorAll(`#${g} tr.jqgrow`));
   const gcell = (tr, g, col) => (tr.querySelector(`td[aria-describedby="${g}_${col}"]`)?.textContent || '').trim();
@@ -228,8 +272,8 @@
   const gridOf = T => (!rowsOf(T.grids[0]).length && T.grids[1] && rowsOf(T.grids[1]).length) ? T.grids[1] : T.grids[0];
 
   // 1 phiếu CLS: tạo mới (Thêm) hoặc thêm vào phiếu sẵn có `target` -> tick -> Lưu -> kiểm tra
-  async function orderGroup(T, grp, items, log, policy, target) {
-    let so, isNew = false;
+  async function orderGroup(T, grp, items, log, policy, target, alloc) {
+    let so, isNew = false, gio = '';
     if (target) {
       // Bấm phiếu cũ: HIS nạp lại lưới DV (DV cũ đã tick sẵn). Phải chờ nạp xong mới tick, nếu không lưới nạp lại sẽ xóa dấu tick
       so = target;
@@ -254,6 +298,12 @@
       so = $id(T.so).value; isNew = true;
       await waitFor(() => gSigOf(T) !== sigOld, 5000, 150); // lưới DV nạp lại cho phiếu mới
       await stableRows(gridOf(T), 900, 15000);
+      // HIS tự điền giờ hiện tại khi Thêm; Lưu sẽ cập nhật giờ theo ô này -> điền giờ đã chọn (không trùng phút)
+      if (alloc) {
+        const gi = $id(T.gio);
+        gio = alloc();
+        if (gi && gio) { gi.value = gio + ':00'; gi.dispatchEvent(new Event('change', { bubbles: true })); }
+      }
     }
     const g = gridOf(T);
     const ticked = [], miss = [];
@@ -277,7 +327,10 @@
     await waitFor(() => rowsOf(T.chon).filter(x => want.has(gcell(x, T.chon, T.ma))).length >= want.size, 6000, 200);
     const got = new Set(rowsOf(T.chon).map(x => gcell(x, T.chon, T.ma)));
     const saved = ticked.filter(x => got.has(x.ma)), lost = ticked.filter(x => !got.has(x.ma));
-    if (saved.length) log(`    ✅ Phiếu ${so}${isNew ? ' (mới)' : ' (thêm vào)'}: ${saved.map(x => x.ten).join('; ')}`);
+    const pr = rowsOf(T.phieu).find(x => soOf(T, x) === so);
+    const gioHis = pr ? gcell(pr, T.phieu, 'GIO_CHI_DINH').slice(0, 5) : '';
+    if (saved.length) log(`    ✅ Phiếu ${so}${isNew ? ' (mới)' : ' (thêm vào)'}${gioHis ? ` - giờ ${gioHis}` : ''}: ${saved.map(x => x.ten).join('; ')}`);
+    if (gio && gioHis && gioHis !== gio) log(`      ⚠ Giờ chỉ định trên HIS là ${gioHis}, không phải ${gio} - kiểm tra lại`);
     lost.forEach(it => log(`      ⚠ Đã tick nhưng không thấy trong danh sách đã chọn: ${it.ten} - kiểm tra lại`));
     return { ok: saved, miss: [...miss, ...lost] };
   }
@@ -309,11 +362,11 @@
         const tg = shared && opt.gop ? have.filter(p => p.grp === j.grp && !p.locked).pop() : null;
         log(`  ${T.label} - ${j.list[0].grpName}: ${j.list.length} DV -> ${tg ? `thêm vào phiếu ${tg.so}` : 'phiếu mới'}`);
         let r;
-        try { r = await orderGroup(T, j.grp, j.list, log, opt.policy, tg && tg.so); }
+        try { r = await orderGroup(T, j.grp, j.list, log, opt.policy, tg && tg.so, opt.alloc); }
         catch (e) {
           if (e.message === 'Đã dừng' || !tg) throw e;
           log(`      ⚠ ${e.message} -> tạo phiếu mới`);
-          r = await orderGroup(T, j.grp, j.list, log, opt.policy, null);
+          r = await orderGroup(T, j.grp, j.list, log, opt.policy, null, opt.alloc);
         }
         res.ok.push(...r.ok); res.miss.push(...r.miss);
       }
@@ -326,6 +379,21 @@
 
   async function run(stt, items, log, opt) {
     const pt = ctx();
+    // Giờ chỉ định cho các phiếu CLS MỚI: bắt đầu từ giờ bạn nhập (trống -> gợi ý), mỗi phiếu sau +1 phút, bỏ qua phút đã dùng
+    const ngay = ngayOf(stt);
+    const used = await usedTimes(ngay);
+    if (used.size) log(`Giờ đã có phiếu CLS ngày ${ngay}: ${[...used.keys()].sort((a, b) => a - b).map(fmtMin).join(', ')}`);
+    let next = toMin(opt.gio);
+    if (next == null) { next = suggestTime(stt, used); if (next != null) log(`Giờ chỉ định gợi ý: ${fmtMin(next)} (giờ lập tờ điều trị ${tdtTime(stt)} + 5 phút)`); }
+    else if (used.has(next)) log(`⚠ ${fmtMin(next)} đã có phiếu ${used.get(next)} -> lùi sang phút trống kế tiếp`);
+    if (next == null) { const d = new Date(); next = d.getHours() * 60 + d.getMinutes(); }
+    opt.alloc = () => {
+      const m = freeFrom(next, used);
+      if (m == null) throw new Error('Hết phút trống trong ngày để chỉ định');
+      used.set(m, 'phiếu vừa tạo');
+      next = Math.min(m + 1, 1439);
+      return fmtMin(m);
+    };
     await pickPdt(stt);
     if ($id('bt_cls')?.disabled) {
       const sua = $id('sua');
@@ -400,6 +468,9 @@
         <label><input type="radio" name="cl-mode" value="rieng"> <b>Mỗi DV 1 phiếu riêng</b></label>
         <span class="cl-hint">(chung: mỗi phòng/loại 1 phiếu - HIS bắt buộc tách XN / Siêu âm / X quang / TT / PT...; tick "riêng" ở từng DV để tách)</span><br>
         <label class="cl-gopl"><input type="checkbox" class="cl-gop"> Thêm vào phiếu CLS đã có của phiếu điều trị (cùng phòng/loại, chưa có kết quả) thay vì tạo phiếu mới</label><br>
+        Giờ chỉ định: <input type="time" class="cl-gio" step="60"> <button type="button" class="cl-sug" title="Gợi ý: giờ lập tờ điều trị + 5 phút, tránh phút đã có phiếu CLS">Gợi ý</button>
+        <span class="cl-hint">phiếu mới sau +1 phút, tự né phút đã dùng; thêm vào phiếu cũ giữ giờ cũ</span><br>
+        <span class="cl-used"></span>
         Khi HIS hỏi (đã chỉ định trong ngày, còn thời hạn, vượt số lần...): <select class="cl-pol">
           <option value="wait">Dừng chờ tôi chọn trên HIS</option><option value="ok">Tự bấm Tiếp tục</option></select>
       </div>
@@ -458,6 +529,22 @@
       const want = [keep, cur].find(v => v && rows.some(r => r.stt === v));
       if (want) $('.cl-pdt').value = want;
     };
+    let usedNow = new Map();
+    const showUsed = () => {
+      const stt = $('.cl-pdt').value;
+      const m = toMin($('.cl-gio').value);
+      const list = [...usedNow.keys()].sort((a, b) => a - b).map(fmtMin);
+      const clash = m != null && usedNow.has(m) ? ` <b style="color:#c62828">⚠ ${fmtMin(m)} trùng phiếu ${esc(usedNow.get(m))} - khi chạy sẽ lùi sang phút trống</b>` : '';
+      $('.cl-used').innerHTML = stt ? `Giờ lập tờ điều trị: <b>${esc(tdtTime(stt) || '?')}</b> | Đã có phiếu CLS lúc: ${list.length ? esc(list.join(', ')) : 'chưa có'}${clash}<br>` : '';
+    };
+    const fillSuggest = async () => {
+      const stt = $('.cl-pdt').value;
+      if (!stt) { usedNow = new Map(); showUsed(); return; }
+      try { usedNow = await usedTimes(ngayOf(stt)); } catch (_) { usedNow = new Map(); }
+      const m = suggestTime(stt, usedNow);
+      if (m != null) $('.cl-gio').value = fmtMin(m);
+      showUsed();
+    };
     const renderSets = async () => {
       const s = await getSets();
       const cur = $('.cl-setsel').value;
@@ -468,6 +555,7 @@
       const c = ctx();
       $('.cl-name').textContent = c.name ? `BN: ${c.name}` : 'Chưa chọn bệnh nhân trên HIS';
       renderPdt();
+      fillSuggest();
       const key = `${c.svv}|${c.dt}|${c.gt}`;
       if (!c.svv) { catalog = null; catKey = ''; renderRes(); return; }
       if (key !== catKey || !catalog) {
@@ -492,7 +580,9 @@
     $('.cl-ref').addEventListener('click', () => { if (!running) { catKey = ''; refresh(); } });
     $('.cl-q').addEventListener('input', renderRes);
     $('.cl-type').addEventListener('change', renderRes);
-    $('.cl-pdt').addEventListener('change', disarm);
+    $('.cl-pdt').addEventListener('change', () => { disarm(); fillSuggest(); });
+    $('.cl-sug').addEventListener('click', fillSuggest);
+    $('.cl-gio').addEventListener('input', () => { disarm(); showUsed(); });
     $('.cl-res').addEventListener('click', e => {
       const it = e.target.closest('.cl-it');
       if (!it || !catalog) return;
@@ -550,7 +640,7 @@
     $('.cl-go').addEventListener('click', async () => {
       if (running) return;
       const stt = $('.cl-pdt').value;
-      const opt = { mode: mode(), gop: mode() === 'chung' && $('.cl-gop').checked, policy: $('.cl-pol').value };
+      const opt = { mode: mode(), gop: mode() === 'chung' && $('.cl-gop').checked, policy: $('.cl-pol').value, gio: $('.cl-gio').value };
       const items = [...picked.values()].map(x => ({ ...x, rieng: opt.mode === 'chung' && riengSet.has(x.k) }));
       if (!stt) { log('Chọn phiếu điều trị'); return; }
       if (!items.length) { log('Chưa chọn dịch vụ nào'); return; }
@@ -559,7 +649,7 @@
       // Bấm 2 lần để xác nhận (tránh hộp confirm của trình duyệt)
       if (!armed || Date.now() - armed > 8000) {
         armed = Date.now();
-        $('.cl-go').textContent = `Bấm lần nữa: chỉ định ${items.length} DV vào phiếu ${stt}`;
+        $('.cl-go').textContent = `Bấm lần nữa: chỉ định ${items.length} DV vào phiếu ${stt}${opt.gio ? ` từ ${opt.gio}` : ''}`;
         $('.cl-go').classList.add('armed');
         return;
       }
@@ -577,7 +667,7 @@
         log('❌ ' + e.message);
         await closePopup(true).catch(() => {});
         log('⚠ Kiểm tra lại hộp Cận lâm sàng / phiếu điều trị trên HIS (có thể đang mở dở).');
-      } finally { running = false; setStatus(''); $('.cl-go').disabled = false; $('.cl-stop').disabled = true; }
+      } finally { running = false; setStatus(''); $('.cl-go').disabled = false; $('.cl-stop').disabled = true; fillSuggest(); }
     });
   }
 
