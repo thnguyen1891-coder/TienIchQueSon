@@ -6,7 +6,8 @@
 //  4. Chuột phải vào phiếu vừa tạo -> "Cập nhật ngày tạo phiếu điều trị" -> chọn ngày kế tiếp -> Cập nhật
 //     (HIS của đơn vị TẮT việc tự đổi ngày khi Lưu, nên phải đổi ngày bằng mục này)
 //  5. (tùy chọn) Chọn phiếu mới -> Sửa -> chép Y lệnh của phiếu ngày trước; Ngày giờ lập = ngày phiếu + GIỜ của phiếu trước
-//     -> Toa thuốc: Dùng toa cũ -> chọn phiếu trước -> Load toa cũ -> Vật tư y tế: Dùng toa cũ -> ... -> Lưu
+//     -> Toa thuốc: Dùng toa cũ -> chọn phiếu nguồn -> Load toa cũ -> Vật tư y tế: Dùng toa cũ -> ... -> Lưu
+//     Phiếu nguồn lấy thuốc: chọn cho từng BN sau "Xem trước"; không chọn -> phiếu gần nhất CÓ THUỐC (tự lùi qua phiếu trống)
 (() => {
   'use strict';
   if (window.__bhytTaoPdt) return;
@@ -62,7 +63,11 @@
       .filter(r => r.style.display !== 'none')
       .map(r => {
         const tds = r.querySelectorAll(':scope > td');
-        return { rowId: r.id, name: (tds[iName]?.textContent || '').trim(), ma: (tds[iMa]?.textContent || '').trim(), iName: Math.max(iName, 0) };
+        const hid = c => (r.querySelector(`td[aria-describedby="list_benhnhan_${c}"]`)?.textContent || '').trim();
+        return {
+          rowId: r.id, name: (tds[iName]?.textContent || '').trim(), ma: (tds[iMa]?.textContent || '').trim(), iName: Math.max(iName, 0),
+          sttBenhan: hid('STT_BENHAN'), sttDot: hid('STT_DOTDIEUTRI')
+        };
       })
       .filter(p => p.name);
   }
@@ -75,6 +80,42 @@
       if (a) return a;
     }
     return null;
+  }
+
+  // ---- Thuốc / vật tư của 1 phiếu: đọc qua đường HIS dùng cho hộp "Dùng toa cũ" (chỉ đọc) ----
+  const toaCache = new Map();
+  async function toaOf(p, stt) {
+    const key = `${p.sttBenhan}|${p.sttDot}|${stt}`;
+    if (toaCache.has(key)) return toaCache.get(key);
+    if (!p.sttBenhan) return null;
+    const get = async nv => {
+      const u = `noitru_load_chitiet_toathuoc?matt=${encodeURIComponent(stt)}&nghiepvu=${nv}&dvtt=49008` +
+        `&stt_benhan=${encodeURIComponent(p.sttBenhan)}&stt_dotdieutri=${encodeURIComponent(p.sttDot || '1')}`;
+      const j = await (await fetch(u, { credentials: 'include' })).json();
+      return (Array.isArray(j) ? j : (j && j.rows) || []).map(x => String(x.TEN_VAT_TU || x.TENVATTU || '').trim());
+    };
+    try {
+      const v = { thuoc: await get('noitru_toathuoc'), vt: await get('noitru_toavattu') };
+      toaCache.set(key, v);
+      return v;
+    } catch (_) { return null; }
+  }
+  // Phiếu nguồn để lấy thuốc: `want` = STT bạn chọn ở Xem trước; không chọn -> TỰ ĐỘNG:
+  // phiếu gần nhất trước ngày mới CÓ THUỐC (phiếu trước trống thì lùi tiếp), không phiếu nào có thuốc -> phiếu gần nhất
+  async function toaSourceFor(p, ngay, want) {
+    const d = parseDmy(ngay);
+    const cand = pdtRows().filter(x => parseDmy(x.ngay) < d)
+      .sort((a, b) => parseDmy(b.ngay) - parseDmy(a.ngay) || +b.stt - +a.stt);
+    if (!cand.length) return null;
+    if (want) {
+      const x = cand.find(c => c.stt === want);
+      if (x) return { stt: x.stt, ngay: x.ngay, toa: await toaOf(p, x.stt), chosen: true };
+    }
+    for (const x of cand) {
+      const toa = await toaOf(p, x.stt);
+      if (toa && toa.thuoc.length) return { stt: x.stt, ngay: x.ngay, toa, skipped: cand.indexOf(x) };
+    }
+    return { stt: cand[0].stt, ngay: cand[0].ngay, toa: await toaOf(p, cand[0].stt) };
   }
 
   // ---- Phiếu điều trị của BN đang chọn (#list_phieudieutri) ----
@@ -280,9 +321,10 @@
     return got;
   }
 
-  async function fillFromPrev(stt, ngay, opts, log) {
+  async function fillFromPrev(stt, ngay, opts, log, toaSrc) {
     const src = sourceFor(ngay);
     if (!src) { log('    Không có phiếu trước để chép'); return; }
+    const tsrc = toaSrc || src; // phiếu lấy thuốc / vật tư (chọn ở Xem trước hoặc tự động)
     await pickPdt(stt);
     const sua = $id('sua');
     if (!sua || sua.disabled) throw new Error('Nút "Sửa" đang khóa');
@@ -298,8 +340,8 @@
       if (gi && src.gio) { gi.value = src.gio; gi.dispatchEvent(new Event('change', { bubbles: true })); }
       log(`    Y lệnh + giờ lập (${ngay} ${src.gio || '?'}) lấy theo phiếu ${src.stt} ngày ${src.ngay}`);
     }
-    if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', src, 'Thuốc', log);
-    if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', src, 'Vật tư y tế', log);
+    if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', tsrc, 'Thuốc', log);
+    if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', tsrc, 'Vật tư y tế', log);
     openBottomTab('Toa thuốc');
     const luu = $id('luu');
     luu.click();
@@ -312,7 +354,8 @@
   }
 
   // ---- 1 bệnh nhân ----
-  async function processPatient(p, n, dry, log, maxD, copy = {}) {
+  const toaTxt = t => t ? `${t.thuoc.length} thuốc, ${t.vt.length} VT` : 'không đọc được toa';
+  async function processPatient(p, n, dry, log, maxD, copy = {}, want = '') {
     await selectPatient(p);
     const rows = pdtRows();
     if (!rows.length) return { st: 'skip', note: 'Chưa có phiếu điều trị nào -> tạo tay phiếu đầu tiên' };
@@ -320,19 +363,39 @@
     const plan = Array.from({ length: n }, (_, i) => addDays(last, i + 1)).filter(d => !maxD || d <= maxD).map(fmtDmy);
     if (!plan.length) return { st: 'skip', note: `Phiếu mới nhất đã tới ${fmtDmy(last)} (giới hạn ${fmtDmy(maxD)}) -> không tạo thêm` };
     log(`  Phiếu mới nhất: ${fmtDmy(last)} -> cần tạo: ${plan.join(', ')}`);
-    if (dry) return { st: 'dry', note: `Sẽ tạo phiếu ngày ${plan.join(', ')}` };
+    const useToa = copy.thuoc || copy.vattu;
+    if (dry) {
+      if (!useToa) return { st: 'dry', note: `Sẽ tạo phiếu ngày ${plan.join(', ')}` };
+      // Danh sách phiếu có thể lấy thuốc (mới -> cũ) + phiếu tự động chọn
+      const cands = [];
+      for (const x of pdtRows().filter(r => parseDmy(r.ngay) < parseDmy(plan[0])).sort((a, b) => parseDmy(b.ngay) - parseDmy(a.ngay) || +b.stt - +a.stt)) {
+        cands.push({ stt: x.stt, ngay: x.ngay, toa: await toaOf(p, x.stt) });
+      }
+      const auto = await toaSourceFor(p, plan[0], '');
+      const ch = want && cands.find(c => c.stt === want);
+      const use = ch || auto;
+      log(`  Lấy thuốc theo: phiếu ${use ? `${use.stt} ngày ${use.ngay} (${toaTxt(use.toa)})` : '?'}${ch ? ' - bạn chọn' : auto && auto.skipped ? ` - tự lùi qua ${auto.skipped} phiếu không có thuốc` : ' - tự động'}`);
+      return { st: 'dry', note: `Sẽ tạo phiếu ngày ${plan.join(', ')} - đổi phiếu lấy thuốc ở ô "Lấy thuốc theo" dưới tên BN`, cands, autoStt: auto ? auto.stt : '' };
+    }
     const made = [];
     for (const ngay of plan) {
       if (stop) break;
       // Kiểm tra lại: ngày này đã có phiếu (VD người khác vừa tạo) thì bỏ qua
       if (pdtRows().some(x => x.ngay === ngay)) { log(`  ⏭ Ngày ${ngay} đã có phiếu`); continue; }
+      // Phiếu lấy thuốc: ngày đầu theo lựa chọn của bạn; các ngày sau tự động (= phiếu vừa tạo, đã có thuốc)
+      let toaSrc = null;
+      if (useToa) {
+        toaSrc = await toaSourceFor(p, ngay, ngay === plan[0] ? want : '');
+        if (toaSrc) log(`    Lấy thuốc/vật tư theo phiếu ${toaSrc.stt} ngày ${toaSrc.ngay} (${toaTxt(toaSrc.toa)})` +
+          (toaSrc.chosen ? ' - bạn chọn' : toaSrc.skipped ? ` - tự lùi qua ${toaSrc.skipped} phiếu không có thuốc` : ''));
+      }
       const stt = await createToday(log);
       log(`    Đã tạo phiếu số ${stt} (ngày hôm nay) -> đổi sang ${ngay}`);
       try { await setPdtDate(stt, ngay); }
       catch (e) { throw new Error(`Phiếu ${stt} đã tạo nhưng CHƯA đổi được sang ngày ${ngay}: ${e.message} -> sửa tay (chuột phải phiếu -> Cập nhật ngày tạo phiếu điều trị)`); }
       log(`    Phiếu ${stt}: đã đổi sang ngày ${ngay}`);
       if (copy.ylenh || copy.thuoc || copy.vattu) {
-        try { await fillFromPrev(stt, ngay, copy, log); }
+        try { await fillFromPrev(stt, ngay, copy, log, toaSrc); }
         catch (e) {
           if (e.message === 'Đã dừng') throw e;
           throw new Error(`Phiếu ${stt} (ngày ${ngay}) đã tạo nhưng chép từ phiếu trước bị lỗi: ${e.message} -> kiểm tra/làm tay phần còn lại`);
@@ -378,13 +441,39 @@
     $('.tp-max').value = `${mx.getFullYear()}-${String(mx.getMonth() + 1).padStart(2, '0')}-${String(mx.getDate()).padStart(2, '0')}`;
 
     let patients = [];
+    const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+    // Phiếu lấy thuốc cho từng BN (chọn sau khi bấm "Xem trước"): rowId -> STT phiếu ('' = tự động)
+    const srcChoice = new Map(), previews = new Map();
+    const showSrc = (p, pv) => {
+      const item = panel.querySelector(`.tp-item[data-row="${CSS.escape(p.rowId)}"]`);
+      if (!item) return;
+      item.querySelector('.tp-src')?.remove();
+      if (!pv || !pv.cands || !pv.cands.length) return;
+      const box = document.createElement('div');
+      box.className = 'tp-src';
+      const auto = pv.cands.find(c => c.stt === pv.autoStt);
+      const opt = (v, t, title, sel) => `<option value="${esc(v)}" title="${esc(title)}"${sel ? ' selected' : ''}>${esc(t)}</option>`;
+      const names = c => c.toa ? [...c.toa.thuoc, ...c.toa.vt].join(', ') || '(không có thuốc/vật tư)' : '';
+      const cur = srcChoice.get(p.rowId) || '';
+      box.innerHTML = 'Lấy thuốc theo: <select>' +
+        opt('', `Tự động${auto ? `: ${auto.ngay} - P${auto.stt} - ${toaTxt(auto.toa)}` : ''}`, auto ? names(auto) : '', !cur) +
+        pv.cands.map(c => opt(c.stt, `${c.ngay} - phiếu ${c.stt} - ${toaTxt(c.toa)}`, names(c), cur === c.stt)).join('') + '</select>';
+      const sel = box.querySelector('select');
+      const tip = () => { const o = sel.options[sel.selectedIndex]; sel.title = o ? o.title : ''; };
+      sel.addEventListener('change', () => { srcChoice.set(p.rowId, sel.value); tip(); });
+      tip();
+      item.appendChild(box);
+    };
     const render = () => {
       patients = patientRows();
       $('.tp-list').innerHTML = patients.length ? '' : '<div style="color:#888;padding:6px 0">Chưa có BN (chọn "ĐT có giường" / "ĐT không giường" trên HIS rồi bấm ↻)</div>';
       patients.forEach((p, i) => {
-        const lb = document.createElement('label');
-        lb.innerHTML = `<input type="checkbox" data-i="${i}"> <span>${p.ma.replace(/</g, '&lt;')}</span> ${p.name.replace(/</g, '&lt;')}`;
-        $('.tp-list').appendChild(lb);
+        const item = document.createElement('div');
+        item.className = 'tp-item';
+        item.dataset.row = p.rowId;
+        item.innerHTML = `<label><input type="checkbox" data-i="${i}"> <span>${esc(p.ma)}</span> ${esc(p.name)}</label>`;
+        $('.tp-list').appendChild(item);
+        if (previews.has(p.rowId)) showSrc(p, previews.get(p.rowId));
       });
       $('.tp-all').checked = false; count();
     };
@@ -416,9 +505,11 @@
       if (!dry && !confirm(`Tạo phiếu điều trị cho ${n} ngày kế tiếp (sau phiếu mới nhất) của ${list.length} bệnh nhân?` +
         (maxD ? `\nKhông tạo phiếu sau ngày ${fmtDmy(maxD)}.` : '') +
         '\n\nMỗi phiếu: Khám -> Tiếp tục -> Đóng XML Checkin -> Lưu -> Cập nhật ngày tạo phiếu' +
-        (copyTxt ? ` -> Sửa, chép ${copyTxt} từ phiếu ngày trước (Dùng toa cũ) -> Lưu.` : '.') +
+        (copyTxt ? ` -> Sửa, chép ${copyTxt} (Dùng toa cũ) -> Lưu.` : '.') +
+        (copy.thuoc || copy.vattu ? `\nThuốc lấy theo phiếu bạn chọn ở "Xem trước" (${list.filter(p => srcChoice.get(p.rowId)).length} BN đã chọn), còn lại TỰ ĐỘNG: phiếu gần nhất có thuốc.` : '') +
         (copy.thuoc || copy.vattu ? '\n\nLưu ý: toa thuốc/vật tư chép NGUYÊN từ phiếu trước - bác sĩ cần xem lại.' : ''))) return;
       running = true; stop = false; busy(true); $('.tp-log').innerHTML = '';
+      toaCache.clear(); // số phiếu có thể bị dùng lại sau khi xóa phiếu -> luôn đọc toa mới
       const sum = { ok: 0, skip: 0, err: 0, failed: [] };
       try {
         for (let i = 0; i < list.length; i++) {
@@ -427,8 +518,10 @@
           status(`${dry ? 'Xem trước' : 'Đang tạo'} ${i + 1}/${list.length}: ${p.name}`);
           log(`${i + 1}. ${p.name} (${p.ma})`);
           try {
-            const r = await processPatient(p, n, dry, log, maxD, copy);
+            const r = await processPatient(p, n, dry, log, maxD, copy, srcChoice.get(p.rowId) || '');
             log(`  ${r.st === 'ok' ? '✅' : r.st === 'dry' ? '🔎' : '⏭'} ${r.note}`);
+            if (dry && r.cands) { previews.set(p.rowId, r); showSrc(p, r); }
+            if (r.st === 'ok') { previews.delete(p.rowId); srcChoice.delete(p.rowId); showSrc(p, null); }
             if (r.st === 'ok') sum.ok++; else sum.skip++;
           } catch (e) {
             sum.err++; sum.failed.push(`${p.name}: ${e.message}`);
@@ -461,6 +554,8 @@
     #bhyt-tpdt-panel .tp-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #f6f0fa; }
     #bhyt-tpdt-panel .tp-count { flex: 1; color: #555; }
     #bhyt-tpdt-panel .tp-list { flex-shrink: 1; overflow: auto; max-height: 38vh; min-height: 80px; padding: 4px 10px; border-bottom: 1px solid #ddd; }
+    #bhyt-tpdt-panel .tp-src { margin: 0 0 4px 22px; color: #4a148c; white-space: nowrap; }
+    #bhyt-tpdt-panel .tp-src select { max-width: 330px; font: 12px Arial; }
     #bhyt-tpdt-panel .tp-list label { display: block; padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #bhyt-tpdt-panel .tp-list span { display: inline-block; min-width: 72px; color: #666; }
     #bhyt-tpdt-panel .tp-actions { display: flex; gap: 6px; padding: 6px 10px; }
