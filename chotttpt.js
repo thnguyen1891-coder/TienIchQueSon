@@ -620,11 +620,13 @@
       <div class="ct-cfg"></div>
       <div class="ct-bar"><label><input type="checkbox" class="ct-all"> Chọn tất cả</label> <input class="ct-find" placeholder="Lọc tên BN / dịch vụ"><span class="ct-count"></span></div>
       <div class="ct-list"></div>
+      <div class="ct-mayrpt"></div>
       <div class="ct-actions">
         <button type="button" class="ct-plan" title="Xếp giờ/người/máy cho các dịch vụ đã chọn - CHƯA lưu">Xếp lịch</button>
         <button type="button" class="ct-go">Chốt</button>
         <button type="button" class="ct-stop" disabled>Dừng</button>
         <button type="button" class="ct-xls" disabled title="Xuất lịch đã xếp (người làm, máy, giờ BĐ-KT) ra file Excel">📥 Xuất Excel</button>
+        <button type="button" class="ct-mayb" title="Báo cáo từng máy trong ngày: đã dùng bao nhiêu, còn trống những khoảng nào (tính cả ca đã chốt và lịch đang xếp)">🔌 Máy rảnh</button>
         <button type="button" class="ct-check" title="Soát các ca ĐÃ chốt trong ngày: trùng người/máy/BN, thiếu máy, thiếu phút">Kiểm tra ngày</button>
       </div>
       <div class="ct-status"></div>
@@ -877,6 +879,57 @@
       status(`Đã xếp ${res.length - bad}/${res.length} dịch vụ${bad ? ` · ${bad} không xếp được (dòng đỏ)` : ''}. Xem lại, sửa nếu cần rồi bấm "Chốt".`);
     });
 
+    // ---- Báo cáo máy: thời gian đã dùng / còn trống trong giờ hành chính (ca đã chốt + lịch đang xếp) ----
+    const renderMay = () => {
+      const box = $('.ct-mayrpt');
+      if (!day) { box.innerHTML = '<div class="ct-muted">Bấm "Tải DS" trước.</div>'; return; }
+      const mays = mayList();
+      const S = [[toMin(cfg.sang[0]), toMin(cfg.sang[1])], [toMin(cfg.chieu[0]), toMin(cfg.chieu[1])]];
+      const work = S.reduce((k, [a, b]) => k + b - a, 0);
+      const now = new Date();
+      const today = day.iso === `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const nowM = now.getHours() * 60 + now.getMinutes();
+      const jobs = [
+        ...day.done.map(j => ({ may: j.may, bd: j.bd, kt: j.kt, plan: 0 })),
+        ...plan.filter(x => x.ck && x.bd != null && x.kt != null).map(x => ({ may: x.may, bd: x.bd, kt: x.kt, plan: 1 }))
+      ].filter(j => j.may && j.may !== '0' && j.bd != null && j.kt != null);
+      // gom theo MÃ máy (2 máy HIS trùng mã = 1 máy)
+      const byCode = new Map();
+      for (const m of mays) { if (!byCode.has(m.code)) byCode.set(m.code, { code: m.code, ids: [], ten: [], type: m.type, cap: m.cap }); const g = byCode.get(m.code); g.ids.push(m.id); if (!g.ten.includes(m.ten)) g.ten.push(m.ten); }
+      const rows = [...byCode.values()].map(g => {
+        const js = jobs.filter(j => g.ids.includes(j.may));
+        const use = new Uint8Array(1440);
+        js.forEach(j => { for (let t = Math.max(0, Math.floor(j.bd)); t < Math.min(1440, Math.ceil(j.kt)); t++) use[t]++; });
+        const free = [], from = today ? nowM : 0;
+        let used = 0, freeAll = 0, freeLeft = 0;
+        for (const [a, b] of S) {
+          let s = null;
+          for (let t = a; t <= b; t++) {
+            const f = t < b && use[t] < g.cap;
+            if (t < b) { if (f) { freeAll++; if (t >= from) freeLeft++; } else used++; }
+            if (f && s == null) s = t;
+            if (!f && s != null) { if (t - s >= 5) free.push([s, t]); s = null; }
+          }
+        }
+        return { g, n: js.length, np: js.filter(j => j.plan).length, used, freeAll, freeLeft, free, big: Math.max(0, ...free.map(([a, b]) => b - a)) };
+      }).sort((a, b) => a.g.type.localeCompare(b.g.type) || a.g.code.localeCompare(b.g.code, undefined, { numeric: true }));
+      const typeTen = { cham: 'Châm cứu', dx: 'Điện xung', btl: 'Siêu âm/BTL', sac: 'Sắc thuốc', kd: 'Khí dung', den: 'Đèn', khac: 'Khác' };
+      box.innerHTML = `<div class="ct-mayhead"><b>Máy ngày ${esc(day.dmy)}</b> · giờ hành chính ${esc(cfg.sang.join('-'))}, ${esc(cfg.chieu.join('-'))} (${work} phút)${today ? ` · bây giờ ${hm(nowM)}` : ''} · tính ca đã chốt + lịch đang xếp (chưa lưu)
+          <span class="ct-mayx" title="Đóng">✕</span></div>
+        <table class="ct-tb"><tr><th>Máy</th><th>Loại</th><th>Số ca</th><th>Đã dùng</th><th>${today ? 'Còn trống từ giờ' : 'Còn trống'}</th><th>Khoảng trống (≥5 phút)</th></tr>
+        ${rows.map(r => `<tr${r.n ? '' : ' class="ct-muted"'}><td title="${esc(r.g.ten.join(' / '))}">${esc(r.g.ten[0])} <small>(${esc(r.g.code)})</small>${r.g.cap > 1 ? ` <small>${r.g.cap} BN/lượt</small>` : ''}</td>
+          <td>${esc(typeTen[r.g.type] || r.g.type)}</td><td>${r.n}${r.np ? ` <small>(${r.np} đang xếp)</small>` : ''}</td>
+          <td>${r.used}p · ${Math.round(r.used * 100 / work)}%</td><td><b>${today ? r.freeLeft : r.freeAll}p</b></td>
+          <td class="ct-free">${r.free.filter(([, b]) => !today || b > nowM).map(([a, b]) => `${hm(today ? Math.max(a, nowM) : a)}-${hm(b)}`).join(', ') || '<i>hết</i>'}</td></tr>`).join('')}</table>`;
+      box.style.display = 'block';
+    };
+    $('.ct-mayb').addEventListener('click', () => { const box = $('.ct-mayrpt'); if (box.style.display === 'block') { box.style.display = 'none'; return; } renderMay(); });
+    $('.ct-mayrpt').addEventListener('click', e => { if (e.target.classList.contains('ct-mayx')) $('.ct-mayrpt').style.display = 'none'; });
+    const mayRefresh = () => { if ($('.ct-mayrpt').style.display === 'block') renderMay(); };
+    $('.ct-list').addEventListener('change', mayRefresh);
+    $('.ct-plan').addEventListener('click', mayRefresh);
+    $('.ct-load').addEventListener('click', () => { $('.ct-mayrpt').style.display = 'none'; });
+
     $('.ct-check').addEventListener('click', async () => {
       if (!day) await load();
       if (!day) return;
@@ -1024,6 +1077,11 @@
     #bhyt-ttpt-panel .ct-tb tr.ct-msg td { color: #c62828; font-size: 11px; white-space: normal; border-bottom: 1px solid #eee; }
     #bhyt-ttpt-panel .ct-tb select { font: 12px Arial; max-width: 130px; }
     #bhyt-ttpt-panel .ct-bd { width: 42px; font: 12px Arial; }
+    #bhyt-ttpt-panel .ct-mayrpt { display: none; overflow: auto; max-height: 32vh; padding: 4px 10px; border-bottom: 1px solid #ddd; background: #fbfefd; }
+    #bhyt-ttpt-panel .ct-mayhead { display: flex; gap: 6px; align-items: baseline; margin-bottom: 3px; }
+    #bhyt-ttpt-panel .ct-mayx { margin-left: auto; cursor: pointer; }
+    #bhyt-ttpt-panel .ct-mayrpt td.ct-free { white-space: normal; color: #00695c; }
+    #bhyt-ttpt-panel .ct-mayrpt tr.ct-muted td { color: #999; }
     #bhyt-ttpt-panel .ct-actions { display: flex; gap: 6px; padding: 6px 10px; }
     #bhyt-ttpt-panel button { padding: 3px 8px; font: bold 12px Arial; cursor: pointer; border-radius: 3px; border: 1px solid #999; background: #f5f5f5; }
     #bhyt-ttpt-panel .ct-go { background: #00695c; color: #fff; border-color: #004d40; }
