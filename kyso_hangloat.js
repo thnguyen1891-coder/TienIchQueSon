@@ -28,7 +28,10 @@
     // Phiếu điều trị: mỗi tờ điều trị chưa ký là 1 dòng "Phiếu theo dõi điều trị đơn nội trú (Phiếu: n - ...)"
     // Cận lâm sàng: MỌI phiếu "Chưa ký" trong tab (KQ xét nghiệm, phiếu chỉ định XN / CĐHA / TTPT...).
     // Vị trí ký do HIS cấu hình sẵn -> chỉ mở trình ký, bảo đảm có khung chữ ký, Hoàn tất.
-    CLS: { kh: /./, re: /./, label: 'Cận lâm sàng (mọi phiếu chưa ký trong tab)', pdf: true, tab: 'Cận lâm sàng', only: 'pdt', multi: true },
+    CLS: { kh: /./, re: /./, label: 'Cận lâm sàng (mọi phiếu chưa ký trong tab, trừ kết quả TTPT)', pdf: true, tab: 'Cận lâm sàng', only: 'pdt', multi: true },
+    // Kết quả thủ thuật/phẫu thuật (KQ_TTPT, tab Cận lâm sàng): CHỈ ký ca đã chốt (có giờ kết thúc), do CHÍNH tài khoản
+    // đang đăng nhập làm (Phẫu thuật/thủ thuật viên), và chỉ khi đã qua giờ kết thúc + giờ trả kết quả
+    TTPT: { kh: /^KQ_TTPT$/i, re: /kết quả thủ thuật phẫu thuật/i, label: 'Kết quả thủ thuật/phẫu thuật (ca đã chốt, do chính bạn làm, sau giờ kết thúc)', pdf: true, tab: 'Cận lâm sàng', only: 'pdt', multi: true },
     // Vỏ bệnh án (Trang 1/2/3): mỗi trang ký các vai trò khác nhau (chọn ở dòng "Vai trò bệnh án")
     HSBA: { kh: /_TRANG_[123]$/i, re: /Bệnh án .*\(Trang [123]\)/i, label: 'Hồ sơ bệnh án (Trang 1 / 2 / 3)', pdf: true, tab: 'Hồ sơ bệnh án', only: 'pdt', multi: true },
     PDT: { kh: /^PHIEUDIEUTRI_DACHON$/i, re: /^Phiếu theo dõi điều trị đơn/i, label: 'Phiếu điều trị (ký trên PDF, trên dòng BS...)', pdf: true, tab: 'Phiếu điều trị', only: 'pdt' }
@@ -1312,7 +1315,8 @@
   const clsKey = tr => [cellText(tr, 'KY_HIEU_PHIEU'), cellText(tr, 'SO_PHIEU'), cellText(tr, 'TEN_PHIEU_F') || cellText(tr, 'TEN_PHIEU')].join('|');
   const clsName = tr => (cellText(tr, 'TEN_PHIEU_F') || cellText(tr, 'TEN_PHIEU') || cellText(tr, 'KY_HIEU_PHIEU')).split('\n')[0].slice(0, 90);
   // Loại phiếu CLS KHÔNG ký (theo yêu cầu): Kết quả test tâm lý, Phiếu đo chức năng hô hấp
-  const CLS_SKIP_KH = /^(KQ_TEST_TAM_LY|PHIEU_DO_CN_HO_HAP)/i;
+  // + Kết quả TTPT (KQ_TTPT): chỉ Phẫu thuật/thủ thuật viên được ký -> ký ở mục "Kết quả thủ thuật/phẫu thuật"
+  const CLS_SKIP_KH = /^(KQ_TEST_TAM_LY|PHIEU_DO_CN_HO_HAP|KQ_TTPT$)/i;
   const CLS_SKIP_NAME = /TEST TÂM LÝ|ĐO CHỨC NĂNG HÔ HẤP/i;
   const clsSkipped = tr => CLS_SKIP_KH.test(cellText(tr, 'KY_HIEU_PHIEU')) || CLS_SKIP_NAME.test(clsName(tr));
   const clsTodo = tr => {
@@ -1348,19 +1352,19 @@
 
   // Dòng mốc vị trí ký của bác sĩ trên phiếu CLS (ưu tiên từ trên xuống)
   const CLS_ANCHORS = ['BÁC SĨ ĐIỀU TRỊ', 'BÁC SĨ CHỈ ĐỊNH', 'NGƯỜI CHỈ ĐỊNH', 'BÁC SĨ KHÁM BỆNH', 'BÁC SỸ ĐIỀU TRỊ', 'BÁC SỸ CHỈ ĐỊNH'];
-  async function clsPlace(ctx, name) {
-    const info = await mainCall('pdfText', { patterns: [...CLS_ANCHORS.map(a => a.replace(/\s+/g, '\\s+')), 'ký, ghi rõ họ tên'] });
+  async function clsPlace(ctx, name, anchors = CLS_ANCHORS, baseRole = PDT_ROLE) {
+    const info = await mainCall('pdfText', { patterns: [...anchors.map(a => a.replace(/\s+/g, '\\s+')), 'ký, ghi rõ họ tên'] });
     const up = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').toUpperCase();
     let anchor = null, hits = [];
-    for (const a of CLS_ANCHORS) { hits = info.hits.filter(h => up(h.s).includes(a)); if (hits.length) { anchor = a; break; } }
+    for (const a of anchors) { hits = info.hits.filter(h => up(h.s).includes(a)); if (hits.length) { anchor = a; break; } }
     if (!anchor) {
       // Không thấy dòng mốc -> giữ vị trí HIS (bảo đảm có khung)
-      if (!allWrappers().length && !await addSignatureOnce(PDT_ROLE)) throw new Error('Không thêm được khung chữ ký');
-      return 'KHÔNG thấy dòng "Bác sĩ điều trị/chỉ định" -> để vị trí HIS đặt sẵn, cần kiểm tra';
+      if (!allWrappers().length && !await addSignatureOnce(baseRole)) throw new Error('Không thêm được khung chữ ký');
+      return `KHÔNG thấy dòng "${anchors[0]}" -> để vị trí HIS đặt sẵn, cần kiểm tra`;
     }
     const page = Math.max(...hits.map(h => h.page));
     await gotoPdfPage(page);
-    const role = { ...PDT_ROLE, anchor };
+    const role = { ...baseRole, anchor };
     const w = await addSignatureForRole(role, page); // dùng lại khung HIS đã thêm (đúng trang) hoặc thêm mới
     // Chỉ giữ 1 khung (bỏ khung thừa ở trang khác)
     for (const x of allWrappers()) if (x !== w && x.id !== w.id) await removeWrapper(x);
@@ -1424,10 +1428,10 @@
     return results;
   }
 
-  async function signClsRow(ctx, tr, key, name, dryRun) {
+  async function signClsRow(ctx, tr, key, name, dryRun, code = 'CLS', place = clsPlace, keyOf = clsKey) {
     const { btn, why } = findSignButton(tr);
-    if (!btn) return { code: 'CLS', result: 'error', note: `${name}: ${why}` };
-    ctx.log(`  CLS: ${name} - bấm ký...`);
+    if (!btn) return { code, result: 'error', note: `${name}: ${why}` };
+    ctx.log(`  ${code}: ${name} - bấm ký...`);
     let t0 = Date.now(), reclicks = 0, lastTick = 0, ready = false;
     click(btn);
     // Có phiếu bấm là ký luôn (XML), có phiếu mở trình ký PDF; phiếu rỗng -> HIS báo không có dữ liệu / không tải được
@@ -1436,15 +1440,15 @@
       await sleep(250);
       handleMessageBoxes();
       if (pdfViewerReady()) { ready = true; break; }
-      if (lastSuccessAt > t0) { await sleep(500); await waitGridStable(ctx); return { code: 'CLS', result: 'ok', note: `Đã ký: ${name}` }; }
-      if (lastNoDataAt > t0) { await closePdfNoSign(); return { code: 'CLS', result: 'skip', nodata: true, note: `${name}: không có dữ liệu / không tải được phiếu -> bỏ qua` }; }
-      if (lastErrorAt > t0) { await closePdfNoSign(); return { code: 'CLS', result: 'error', note: `${name}: ${lastErrorMsg}` }; }
+      if (lastSuccessAt > t0) { await sleep(500); await waitGridStable(ctx); return { code, result: 'ok', note: `Đã ký: ${name}` }; }
+      if (lastNoDataAt > t0) { await closePdfNoSign(); return { code, result: 'skip', nodata: true, note: `${name}: không có dữ liệu / không tải được phiếu -> bỏ qua` }; }
+      if (lastErrorAt > t0) { await closePdfNoSign(); return { code, result: 'error', note: `${name}: ${lastErrorMsg}` }; }
       if (lastUnlockedAt > t0 && reclicks < 2) {
         reclicks++;
         await sleep(800);
-        const row = findDocRows(currentKySoFor(ctx) || ctx.ks).find(r => clsKey(r) === key);
+        const row = findDocRows(currentKySoFor(ctx) || ctx.ks).find(r => keyOf(r) === key);
         const b2 = row && findSignButton(row).btn;
-        if (!b2) return { code: 'CLS', result: 'error', note: `${name}: mở khóa xong không thấy lại nút ký` };
+        if (!b2) return { code, result: 'error', note: `${name}: mở khóa xong không thấy lại nút ký` };
         t0 = Date.now(); click(b2); continue;
       }
       const sec = Math.floor((Date.now() - t0) / 1000);
@@ -1453,19 +1457,111 @@
     if (!ready) {
       // Không mở được trình ký (thường do phiếu không có nội dung PDF) -> bỏ qua
       await closePdfNoSign();
-      return { code: 'CLS', result: 'skip', nodata: true, note: `${name}: HIS không mở được phiếu (không có dữ liệu / không tải được PDF) -> bỏ qua` };
+      return { code, result: 'skip', nodata: true, note: `${name}: HIS không mở được phiếu (không có dữ liệu / không tải được PDF) -> bỏ qua` };
     }
     // Chờ HIS tự đặt khung chữ ký theo vị trí cấu hình sẵn
     await sleep(1000);
     { let sig = '', since = Date.now(); const s0 = Date.now();
       while (Date.now() - s0 < 6000) { const s = pdfCurrentPage() + '|' + allWrappers().length; if (s !== sig) { sig = s; since = Date.now(); } else if (Date.now() - since >= 1200) break; await sleep(150); } }
     // Kéo chữ ký vào ngay DƯỚI dòng mốc của người ký (VD "BÁC SĨ ĐIỀU TRỊ" ở cột trái phiếu kết quả XN)
-    const pos = await clsPlace(ctx, name);
+    const pos = await place(ctx, name);
     ctx.log(`    ${pos}`);
-    if (dryRun) return { code: 'CLS', result: 'skip', dry: true, note: `CHẠY THỬ ${name}: đã đặt chữ ký (${pos}), CHƯA bấm "Hoàn tất ký số". Bạn kiểm tra vị trí rồi bấm Đóng.` };
-    const err = await completePdfSign(ctx, 'CLS');
-    if (err) return { code: 'CLS', result: 'error', note: `${name}: ${err}` };
-    return { code: 'CLS', result: 'ok', note: `Đã ký: ${name}` };
+    if (dryRun) return { code, result: 'skip', dry: true, note: `CHẠY THỬ ${name}: đã đặt chữ ký (${pos}), CHƯA bấm "Hoàn tất ký số". Bạn kiểm tra vị trí rồi bấm Đóng.` };
+    const err = await completePdfSign(ctx, code);
+    if (err) return { code, result: 'error', note: `${name}: ${err}` };
+    return { code, result: 'ok', note: `Đã ký: ${name}` };
+  }
+
+  // ---------- Ký KẾT QUẢ THỦ THUẬT/PHẪU THUẬT (KQ_TTPT) ----------
+  // Mỗi dòng KQ_TTPT = 1 dịch vụ (SO_PHIEU "dv_<STT_BENHAN>.<đợt>.<tờ ĐT>_n" + MA_DICH_VU).
+  // Trước khi ký, đọc kết quả PTTT đã chốt trên HIS và CHỈ ký khi:
+  //   1) đã chốt (có giờ kết thúc), 2) Phẫu thuật/thủ thuật viên = tài khoản đang đăng nhập,
+  //   3) bây giờ đã qua giờ kết thúc và giờ trả kết quả (chữ ký luôn SAU giờ hoàn thành).
+  const TTPT_ANCHORS = ['PHẪU THUẬT/THỦ THUẬT VIÊN', 'PHẪU THUẬT / THỦ THUẬT VIÊN', 'THỦ THUẬT VIÊN', 'PHẪU THUẬT VIÊN', 'NGƯỜI THỰC HIỆN'];
+  const TTPT_ROLE = { label: 'Phẫu thuật/thủ thuật viên', optRe: /./, prefer: /thủ thuật|phẫu thuật|thực hiện/i, anyRole: true };
+  const ttptKey = tr => [cellText(tr, 'SO_PHIEU'), cellText(tr, 'MA_DICH_VU')].join('|');
+  const ttptName = tr => `${cellText(tr, 'TEN_DICH_VU') || clsName(tr)} - chỉ định ${cellText(tr, 'NGAY_CHI_DINH')} (${cellText(tr, 'SO_PHIEU')})`;
+  const ttptTodo = tr => { const s = rowStatus(tr); return s === 'todo' || (s === 'partial' && !tr.querySelector('[data-type="btn-huy-ky-so"]')); };
+  // Tài khoản đang đăng nhập: "49008157-Họ tên" ở đầu trang
+  function myStaffId() {
+    const a = Array.from(document.querySelectorAll('a.mau')).map(x => x.textContent.trim()).find(t => /^\d+-\S/.test(t));
+    return a ? a.split('-')[0] : '';
+  }
+  // Số vào viện của BN đang chọn (cột ẩn của lưới DS bệnh nhân)
+  function selectedBnNums(ctx) {
+    const rows = Array.from(document.querySelectorAll('#list_benhnhan tr.jqgrow'));
+    const c = (tr, k) => (tr.querySelector(`td[aria-describedby="list_benhnhan_${k}"]`)?.textContent || '').trim();
+    const so = ctx.info && ctx.info.soBa;
+    const tr = rows.find(r => r.getAttribute('aria-selected') === 'true' || r.classList.contains('ui-state-highlight'))
+      || (so && rows.find(r => c(r, 'SOBENHAN') === so));
+    if (!tr) return null;
+    return { svv: c(tr, 'SOVAOVIEN'), svvdt: c(tr, 'SOVAOVIEN_DT'), sttBenhan: c(tr, 'STT_BENHAN'), ten: c(tr, 'TEN_BENH_NHAN') };
+  }
+  const caUrl = arr => encodeURIComponent(arr.map(x => (x == null ? '' : String(x)).replace('```', '').replace('&', '+')).join('```'));
+  const dmyHm = (d, t) => {
+    const a = /(\d{2})\/(\d{2})\/(\d{4})/.exec(d || ''), b = /(\d{1,2}):(\d{2})/.exec(t || '');
+    return a && b ? new Date(+a[3], +a[2] - 1, +a[1], +b[1], +b[2]) : null;
+  };
+  const fmtDt = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  async function ttptGate(ctx, tr) {
+    const sp = cellText(tr, 'SO_PHIEU'), madv = cellText(tr, 'MA_DICH_VU');
+    const m = /^dv_(.+)\.(\d+)\.(\d+)_\d+$/.exec(sp);
+    if (!m || !madv) return { ok: false, why: `không đọc được số phiếu / mã dịch vụ (${sp})` };
+    const bn = selectedBnNums(ctx);
+    if (!bn || !bn.svv) return { ok: false, why: 'không đọc được số vào viện của BN đang chọn' };
+    const me = myStaffId();
+    if (!me) return { ok: false, why: 'không đọc được tài khoản đang đăng nhập' };
+    let kq = null;
+    try {
+      const r = await fetch(`pttt_select_ketqua_svv?url=${caUrl([sp, 1, m[1], m[2], m[3], '', madv, '49008', '0', bn.svv, bn.svv, bn.svvdt])}`, { credentials: 'include' });
+      const j = await r.json(); kq = (Array.isArray(j) ? j : (j && j.rows) || [])[0] || null;
+    } catch (e) { return { ok: false, why: 'không đọc được kết quả PTTT: ' + e.message }; }
+    const kt = kq && dmyHm(kq.NGAYPTTT_KT1, kq.GIOPTTT_KT1);
+    if (!kt) return { ok: false, why: 'chưa chốt (chưa có giờ kết thúc thủ thuật)' };
+    const nguoi = String(kq.BACSI_PTTT || '').replace(/:+$/, '').trim() || String(kq.MA_BS_PTTP || '?');
+    if (String(kq.MA_BS_PTTP || '') !== me) return { ok: false, notMine: true, why: `Phẫu thuật/thủ thuật viên là ${nguoi} - chỉ người đó được ký` };
+    // giờ trả kết quả (ngày giờ nhập kết quả trên HIS)
+    const kqAt = kq.NAM && kq.THANG && kq.NGAY ? new Date(+kq.NAM, +kq.THANG - 1, +kq.NGAY, +kq.GIO || 0, +kq.PHUT || 0) : null;
+    const done = kqAt && kqAt > kt ? kqAt : kt;
+    if (Date.now() < done.getTime() + 60000) return { ok: false, early: true, why: `chưa tới giờ hoàn thành (${fmtDt(done)}) - ký sau giờ này` };
+    return { ok: true, why: `${nguoi}, kết thúc ${fmtDt(kt)}` };
+  }
+  async function signTtptAll(ctx, dryRun) {
+    const results = [];
+    const tried = new Set();
+    let n = 0;
+    for (let guard = 0; guard < 80 && !stopRequested; guard++) {
+      const ks = await ensureKhac(ctx, CODES.TTPT.tab);
+      await waitGridStable(ctx);
+      const tr = findDocRows(currentKySoFor(ctx) || ks)
+        .find(r => CODES.TTPT.kh.test(cellText(r, 'KY_HIEU_PHIEU')) && ttptTodo(r) && !tried.has(ttptKey(r)));
+      if (!tr) break;
+      const key = ttptKey(tr), name = ttptName(tr);
+      tried.add(key); n++;
+      const g = await ttptGate(ctx, tr);
+      let r;
+      if (!g.ok) {
+        // không phải ca của mình -> coi như "không thuộc phạm vi" (không báo thiếu); chưa chốt / chưa tới giờ -> còn phải ký
+        r = { code: 'TTPT', result: 'skip', nodata: !!g.notMine, note: `${name}: ${g.why}` };
+      } else {
+        ctx.log(`  TTPT: ${name} - ${g.why}`);
+        try { r = await signClsRow(ctx, tr, key, name, dryRun, 'TTPT', (c, nm) => clsPlace(c, nm, TTPT_ANCHORS, TTPT_ROLE), ttptKey); }
+        catch (e) {
+          if (e.message === 'Đã dừng') throw e;
+          r = { code: 'TTPT', result: 'error', note: `${name}: ${e.message}` };
+          await closePdfNoSign();
+        }
+      }
+      results.push(r);
+      ctx.log(`  TTPT: ${r.result === 'ok' ? '✅' : r.result === 'skip' ? '⏭' : '❌'} ${r.note}`);
+      if (dryRun && g.ok) break;
+    }
+    if (!n) {
+      const r = { code: 'TTPT', result: 'skip', note: 'Không có phiếu kết quả thủ thuật/phẫu thuật chưa ký' };
+      ctx.log(`  TTPT: ⏭ ${r.note}`);
+      results.push(r);
+    }
+    return results;
   }
 
   // Khung chữ ký nằm ngay PHÍA TRÊN dòng tên bác sĩ
@@ -1505,6 +1601,11 @@
       if (pdfCodes[0] === 'CLS') {
         try { await signClsAll(ctx, true); }
         catch (e) { if (e.message === 'Đã dừng') throw e; log(`  CLS: ❌ ${e.message}`); }
+        return [];
+      }
+      if (pdfCodes[0] === 'TTPT') {
+        try { await signTtptAll(ctx, true); }
+        catch (e) { if (e.message === 'Đã dừng') throw e; log(`  TTPT: ❌ ${e.message}`); }
         return [];
       }
       if (pdfCodes[0] === 'PDT') {
@@ -1589,6 +1690,10 @@
         results.push(...await signClsAll(ctx, false));
         continue;
       }
+      if (bkCode === 'TTPT') {
+        results.push(...await signTtptAll(ctx, false));
+        continue;
+      }
       if (bkCode === 'HSBA') {
         results.push(...await signHsbaAll(ctx, opts.hroles || [], false));
         continue;
@@ -1621,7 +1726,7 @@
   // Các vị trí cần ký của 1 BN theo lựa chọn hiện tại
   const itemsFor = (codes, opts) => codes.flatMap(c =>
     c === 'PDT' ? pdtDays(opts).map(d => `PDT:${d}`)
-      : c === 'CLS' || c === 'HSBA' ? [c]
+      : c === 'CLS' || c === 'HSBA' || c === 'TTPT' ? [c]
       : CODES[c].pdf ? (opts.roles || ['NV', 'KT']).map(k => `${c}:${k}`)
         : [c]);
   const itemLabel = it => {
@@ -1652,8 +1757,8 @@
         }
         continue;
       }
-      if (c === 'CLS' || c === 'HSBA') {
-        // CLS / Bệnh án: KHÔNG ghi nhớ "đã xong" (lượt sau vẫn kiểm tra tab), chỉ báo phiếu lỗi
+      if (c === 'CLS' || c === 'HSBA' || c === 'TTPT') {
+        // CLS / Bệnh án / Kết quả TTPT: KHÔNG ghi nhớ "đã xong" (lượt sau vẫn kiểm tra tab), chỉ báo phiếu lỗi
         rs.filter(r => r.code === c && !isDoneResult(r)).forEach(r => missing.push({ it: c, note: r.note }));
         continue;
       }
@@ -1991,7 +2096,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.4)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.5)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2026,7 +2131,7 @@
     const pageCodes = Object.keys(CODES).filter(codeOnThisPage);
     // Mỗi loại phiếu 1 ô; phần tùy chọn riêng (ngày, vai trò) hiện NGAY DƯỚI ô của phiếu đó
     const pdfBoxes = []; // các loại Bảng kê (dùng chung dòng "Vai trò bảng kê")
-    const isBk = code => CODES[code].pdf && !['PDT', 'CLS', 'HSBA'].includes(code);
+    const isBk = code => CODES[code].pdf && !['PDT', 'CLS', 'HSBA', 'TTPT'].includes(code);
     const lastBk = pageCodes.filter(isBk).pop();
     const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     let bkRoles = null;
@@ -2216,7 +2321,8 @@
       }
       const hrolesPre = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
       const desc = codes.map(c => c === 'PDT' ? `Phiếu điều trị tạo ${ngayTxt}`
-        : c === 'CLS' ? 'Cận lâm sàng (mọi phiếu chưa ký)'
+        : c === 'CLS' ? 'Cận lâm sàng (mọi phiếu chưa ký, trừ kết quả TTPT)'
+          : c === 'TTPT' ? `Kết quả thủ thuật/phẫu thuật - chỉ ca đã chốt do tài khoản ${myStaffId() || '?'} làm, sau giờ kết thúc`
           : c === 'HSBA' ? `Bệnh án (${hrolesPre.map(k => HSBA_ROLES[k].label).join(' + ')})`
             : CODES[c].pdf ? `${CODES[c].label.replace(/ \(ký trên PDF\)/, '')} (${roles.map(k => BK_ROLES[k].label).join(' + ')})` : c).join(', ');
       if (!dryRun && !confirm(`Ký số ${desc} cho ${list.length} bệnh nhân?\n\nChữ ký số có giá trị pháp lý. Chỉ chọn những hồ sơ đã rà soát xong.`)) return;
