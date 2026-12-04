@@ -62,15 +62,29 @@
   const dsBenhNhan = (iso, daxn) => getJson(`ttpt_ds_benhnhan_cothamso?url=${ca([DVTT, iso, phong(), daxn, '-1', '-1', '-1'])}`);
   const dsDichVu = (r, da) => getJson(`ttpt_hienthi_chitiet_svv?url=${ca([r.NOITRU, r.SO_PHIEU, r.STT_BENHAN, r.STT_DOTDIEUTRI, r.STT_DIEUTRI, DVTT, r.SOVAOVIEN, r.SOVAOVIEN_NOI, r.SOVAOVIEN_DT_NOI, da])}`);
   const ketQua = async (r, madv) => (await getJson(`pttt_select_ketqua_svv?url=${ca([r.SO_PHIEU, r.NOITRU, r.STT_BENHAN, r.STT_DOTDIEUTRI, r.STT_DIEUTRI, r.MA_KHAM_BENH, madv, DVTT, '0', r.SOVAOVIEN, r.SOVAOVIEN_NOI, r.SOVAOVIEN_DT_NOI])}`))[0] || null;
-  let staffCache = null;
+  // Nhân viên: DM nhân viên (trang nhanvien) - chỉ người ĐANG HOẠT ĐỘNG (ENABLED=1);
+  // tên kèm chức danh viết tắt ("YS. ...", "BSYHCT. ...") lấy từ DS bác sĩ của HIS để ghi vào ô Bác sĩ TTPT giống làm tay
+  let staffCache = null, staffAll = null;
   async function staffList() {
     if (!staffCache) {
-      const a = await getJson('noitru_hoichan_timkiem_bacsi?url=49008&searchTerm=&sidx=TEN_NHANVIEN&sord=asc&page=1&rows=1000');
-      staffCache = a.map(x => ({ id: String(x.MA_NHANVIEN), ten: String(x.TEN_NHANVIEN || '').trim() })).filter(x => x.id && x.ten);
+      const [nv, hc] = await Promise.all([
+        getJson('danhsachnhanvien?dvtt=49008&&khoa=-1').catch(() => []),
+        getJson('noitru_hoichan_timkiem_bacsi?url=49008&searchTerm=&sidx=TEN_NHANVIEN&sord=asc&page=1&rows=1000').catch(() => [])
+      ]);
+      const titled = new Map(hc.map(x => [String(x.MA_NHANVIEN), String(x.TEN_NHANVIEN || '').trim()]));
+      staffAll = nv.map(x => ({
+        id: String(x.MA_NHANVIEN), ten: titled.get(String(x.MA_NHANVIEN)) || String(x.TEN_NHANVIEN || '').trim(),
+        khoa: String(x.MA_PHONGBAN || ''), cd: String(x.TEN_CHUCDANH || '').trim(), on: String(x.ENABLED) === '1',
+        bs: /bác sĩ/i.test(String(x.TEN_CHUCDANH || ''))
+      })).filter(x => x.id && x.ten);
+      if (!staffAll.length) staffAll = [...titled].map(([id, ten]) => ({ id, ten, khoa: '', cd: '', on: true, bs: /^BS/i.test(ten) }));
+      staffCache = staffAll.filter(x => x.on);
     }
     return staffCache;
   }
-  const staffName = id => (staffCache || []).find(s => s.id === String(id))?.ten || String(id || '');
+  const staffOf = id => (staffAll || []).find(s => s.id === String(id));
+  const isActive = id => !staffAll || !!staffOf(id)?.on;
+  const staffName = id => staffOf(id)?.ten || String(id || '');
   const shortName = id => { const t = staffName(id).replace(/^[^.]*\.\s*/, '').trim().split(/\s+/); return t.slice(-2).join(' '); };
 
   // ---- Máy: lấy từ ô "Máy TPTT" của trang; công suất theo MÃ máy (2 máy HIS trùng mã = 1 máy trên XML) ----
@@ -102,8 +116,9 @@
     ],
     // Thứ tự quan trọng: dòng đầu tiên khớp tên dịch vụ được dùng. prio: cùng BN làm dịch vụ prio nhỏ trước
     rules: [
-      // Sắc thuốc: người TRỰC sắc theo mẻ, mỗi mẻ 120 phút tối đa 16 BN (máy sắc thuốc 16 BN)
-      { re: 'sắc thuốc', dur: 120, nghi: 0, group: 'D', may: ['sac'], chung: true, me: 16, prio: 0 },
+      // Sắc thuốc: người TRỰC sắc theo mẻ, mỗi mẻ 120 phút tối đa 16 BN; chia cả NGOÀI giờ hành chính;
+      // tạm thời KHÔNG bắt buộc mã máy (muốn gán máy: Nâng cao (JSON) -> may: ["sac"])
+      { re: 'sắc thuốc', dur: 120, nghi: 0, group: 'D', may: [], chung: true, me: 16, ngoaiGio: true, prio: 0 },
       { re: 'điện xung', dur: 15, nghi: 1, group: 'B', may: ['dx', 'btl'], prio: 1 },
       { re: 'siêu âm', dur: 15, nghi: 1, group: 'B', may: ['btl'], prio: 1 },
       { re: 'vận động|kéo giãn|kéo nắn|parafin', dur: 15, nghi: 1, group: 'B', may: [], prio: 1 },
@@ -114,7 +129,9 @@
     ],
     mayCuaNguoi: {},    // { maNV: { loaiMay: idMay } } - máy quen dùng của từng người
     off: [],            // người vắng hôm nay (bỏ tick)
-    truc: ''            // người trực (sắc thuốc) - nhóm có dịch vụ làm theo mẻ
+    truc: '',           // người trực (sắc thuốc) - nhóm có dịch vụ làm theo mẻ
+    tuGio: {},          // { maNV: 'HH:MM' } - giờ bắt đầu làm thủ thuật (bác sĩ khám ngoài phòng khám trước)
+    ver: 2
   };
   let cfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
   const saveCfg = () => { try { chrome.storage.local.set({ [CFG_KEY]: cfg }); } catch (_) {} };
@@ -123,8 +140,12 @@
       chrome.storage.local.get(CFG_KEY, r => {
         const c = r && r[CFG_KEY];
         if (c && c.groups && c.rules) cfg = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), c);
-        // cấu hình lưu từ bản cũ: sắc thuốc chưa có "mẻ"
-        cfg.rules.forEach(r => { if (/sắc thuốc/.test(r.re) && r.me == null) r.me = 16; });
+        // cấu hình lưu từ bản cũ: sắc thuốc theo mẻ, ngoài giờ, không bắt buộc máy
+        if (!(cfg.ver >= 2)) {
+          cfg.rules.forEach(r => { if (/sắc thuốc/.test(r.re)) Object.assign(r, { me: 16, ngoaiGio: true, may: [] }); });
+          cfg.tuGio = cfg.tuGio || {};
+          cfg.ver = 2;
+        }
         res(cfg);
       });
     } catch (_) { res(cfg); }
@@ -219,14 +240,15 @@
       if (!r) { res.err = 'Chưa có quy tắc cho dịch vụ này (thêm ở ⚙ Cấu hình)'; continue; }
       if (r.me) { (batches[r.re] = batches[r.re] || []).push(res); continue; }
       const g = groupOf(r.group);
-      const people = (g ? g.staff : []).filter(id => !off.has(id));
+      const people = (g ? g.staff : []).filter(id => !off.has(id) && isActive(id));
       if (!people.length) { res.err = `Nhóm "${g ? g.ten : r.group}" chưa có người làm hôm nay`; continue; }
       const cand = mays.filter(m => (r.may || []).includes(m.type));
       // BĐ phải SAU giờ chỉ định (HIS so cả giây) -> làm tròn xuống phút rồi cộng N (>= 1)
       const earliest = Math.max(Math.floor((j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), toMin(r.tu || cfg.sang[0]));
       let best = null;
       for (const pid of people) {
-        let t = earliest, guard = 0, may = '0';
+        // bác sĩ: chỉ làm thủ thuật từ giờ đã nhập (trước đó khám ở phòng khám)
+        let t = Math.max(earliest, toMin((cfg.tuGio || {})[pid]) ?? -1e9), guard = 0, may = '0';
         while (guard++ < 400) {
           t = fitSession(t, r.dur);
           if (t == null) break;
@@ -266,14 +288,15 @@
     for (const list of Object.values(batches)) {
       const r = list[0].rule;
       const g = groupOf(r.group);
-      const active = (g ? g.staff : []).filter(id => !off.has(id));
+      const active = (g ? g.staff : []).filter(id => !off.has(id) && isActive(id));
       // người trực chọn bằng nút tròn (không phụ thuộc tick vắng mặt ở nhóm khác)
       const pid = g && g.staff.includes(cfg.truc) ? cfg.truc : active[0];
       if (!pid) { list.forEach(x => { x.err = `Chưa chọn người trực nhóm "${g ? g.ten : r.group}"`; }); continue; }
       const cand = mays.filter(m => (r.may || []).includes(m.type));
       const fav = (cfg.mayCuaNguoi[pid] || {});
       const may = cand.find(m => r.may.some(tp => fav[tp] === m.id)) || cand[0] || null;
-      const ready = x => Math.max(Math.floor((x.j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), toMin(r.tu || cfg.sang[0]));
+      // ngoài giờ: không chặn bởi giờ hành chính, chỉ cần sau giờ chỉ định
+      const ready = x => Math.max(Math.floor((x.j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), r.ngoaiGio ? (toMin(r.tu) ?? 0) : toMin(r.tu || cfg.sang[0]));
       const pend = list.slice().sort((a, b) => ready(a) - ready(b));
       const cap = may ? may.cap : r.me;
       // chỗ trống trên máy trong [s, s+dur) (ca sắc đã chốt trước đó cũng chiếm máy)
@@ -291,14 +314,16 @@
       };
       // Mỗi buổi: thử các giờ bắt đầu mẻ đầu (giờ đầu buổi, giờ từng thang sẵn sàng),
       // chọn giờ sắc được NHIỀU thang nhất trong buổi (bằng nhau -> sớm hơn). Tránh mẻ đầu chỉ 1-2 thang.
-      for (const [a, b] of [[toMin(cfg.sang[0]), toMin(cfg.sang[1])], [toMin(cfg.chieu[0]), toMin(cfg.chieu[1])]]) {
+      const wins = r.ngoaiGio ? [[0, 1439]] : [[toMin(cfg.sang[0]), toMin(cfg.sang[1])], [toMin(cfg.chieu[0]), toMin(cfg.chieu[1])]];
+      for (const [a, b] of wins) {
         if (!pend.length) break;
         const tries = [...new Set([a, ...pend.map(ready)])].filter(s => s >= a && s + r.dur <= b).sort((x, y) => x - y);
         let best = null;
         for (const s of tries) {
           const pl = simulate(s, b, pend);
           const n = pl.reduce((k, [, m]) => k + m.length, 0);
-          if (!best || n > best.n) best = { n, pl };
+          // nhiều thang nhất; bằng nhau -> ít mẻ hơn (mẻ đầy); bằng nữa -> sớm hơn
+          if (!best || n > best.n || (n === best.n && pl.length < best.pl.length)) best = { n, pl };
         }
         if (!best) continue;
         for (const [s, mem] of best.pl) mem.forEach(x => {
@@ -313,6 +338,7 @@
   }
 
   // ---- Kiểm tra (dùng cho bảng xếp lịch đã sửa tay và cho các ca đã chốt) ----
+  const inHours = (s, e) => [[cfg.sang[0], cfg.sang[1]], [cfg.chieu[0], cfg.chieu[1]]].some(([a, b]) => s >= toMin(a) && e <= toMin(b));
   function validate(rows, day) {
     const mays = mayList();
     const all = [...day.done.map(j => ({ j, p: j.p, may: j.may, bd: j.bd, kt: j.kt, rule: ruleOf(j.ten), old: true })), ...rows.filter(x => x.bd != null)];
@@ -324,6 +350,9 @@
       if (x.j.cd != null && x.bd <= x.j.cd) add(x, 'BĐ không sau giờ chỉ định');
       if (x.kt <= x.bd) add(x, 'KT phải sau BĐ');
       if (r && x.kt - x.bd < r.dur) add(x, `chỉ ${x.kt - x.bd}p < ${r.dur}p`);
+      if (r && !r.ngoaiGio && !inHours(x.bd, x.kt)) add(x, 'ngoài giờ hành chính');
+      const tg = toMin((cfg.tuGio || {})[x.p]);
+      if (!x.old && tg != null && x.bd < tg && !(r && r.chung)) add(x, `${shortName(x.p)} làm thủ thuật từ ${hm(tg)}`);
       if (r && r.may && r.may.length && (!x.may || x.may === '0') && mays.some(m => r.may.includes(m.type))) add(x, 'thiếu mã máy');
       if (!x.p) add(x, 'chưa có người làm');
     }
@@ -525,12 +554,22 @@
         const truc = g.staff.includes(cfg.truc) ? cfg.truc : g.staff[0];
         return `<div><i>${esc(g.ten)}${me ? ' (người trực)' : ''}:</i> ${g.staff.length ? g.staff.map(id => me
           ? `<label title="${esc(staffName(id))}"><input type="radio" name="ct-truc" data-truc="${esc(id)}"${id === truc ? ' checked' : ''}>${esc(shortName(id))}</label>`
-          : `<label title="${esc(staffName(id))}"><input type="checkbox" data-p="${esc(id)}"${off.has(id) ? '' : ' checked'}>${esc(shortName(id))}</label>`).join(' ')
+          : !isActive(id) ? `<s class="ct-muted" title="${esc(staffName(id))} - không còn hoạt động trong DM nhân viên, không được xếp">${esc(shortName(id))}</s>`
+          : `<label title="${esc(staffName(id))}"><input type="checkbox" data-p="${esc(id)}"${off.has(id) ? '' : ' checked'}>${esc(shortName(id))}</label>` +
+            (staffOf(id)?.bs ? `<input class="ct-tg" data-tg="${esc(id)}" value="${esc((cfg.tuGio || {})[id] || '')}" placeholder="từ giờ" title="Bác sĩ bắt đầu làm thủ thuật từ giờ này (trước đó khám ở phòng khám). Để trống = từ đầu giờ hành chính">` : '')).join(' ')
           : '<span class="ct-muted">(chưa có - bấm ⚙ Cấu hình)</span>'}</div>`;
       }).join('');
     };
     $('.ct-staff').addEventListener('change', e => {
       if (e.target.dataset.truc) { cfg.truc = e.target.dataset.truc; saveCfg(); disarm(); return; }
+      if (e.target.dataset.tg) {
+        const v = e.target.value.trim().replace(/^(\d{1,2})[h:.]?(\d{2})?$/, (_, h, m) => `${pad(h)}:${m || '00'}`);
+        const id = e.target.dataset.tg;
+        cfg.tuGio = cfg.tuGio || {};
+        if (!v) delete cfg.tuGio[id]; else if (toMin(v) != null) cfg.tuGio[id] = v; else { e.target.value = cfg.tuGio[id] || ''; return; }
+        panel.querySelectorAll(`.ct-staff input[data-tg="${CSS.escape(id)}"]`).forEach(c => { c.value = cfg.tuGio[id] || ''; });
+        saveCfg(); disarm(); return;
+      }
       const id = e.target.dataset.p; if (!id) return;
       const off = new Set(cfg.off || []);
       if (e.target.checked) off.delete(id); else off.add(id);
@@ -544,7 +583,12 @@
       const box = $('.ct-cfg');
       const st = staffCache || [];
       const mays = mayList();
-      const opts = st.map(s => `<option value="${esc(s.id)}">${esc(s.ten)}</option>`).join('');
+      // chỉ nhân viên đang hoạt động; người cùng khoa với các nhóm đứng trước
+      const kc = {};
+      cfg.groups.forEach(g => g.staff.forEach(id => { const k = staffOf(id)?.khoa; if (k) kc[k] = (kc[k] || 0) + 1; }));
+      const mainK = Object.entries(kc).sort((a, b) => b[1] - a[1])[0]?.[0];
+      const opts = st.slice().sort((a, b) => (b.khoa === mainK) - (a.khoa === mainK) || a.ten.localeCompare(b.ten, 'vi'))
+        .map(s => `<option value="${esc(s.id)}">${esc(s.ten)}${s.cd ? ' - ' + esc(s.cd) : ''}</option>`).join('');
       box.innerHTML = `
         <div>BĐ sớm nhất = giờ chỉ định + <input type="number" class="cf-sau" min="1" max="120" value="${esc(cfg.sauChiDinh)}"> phút ·
           2 DV cùng BN cách <input type="number" class="cf-bn" min="0" max="30" value="${esc(cfg.cachBN)}"> phút ·
@@ -611,7 +655,7 @@
       const j = x.j || x;
       const r = x.rule || ruleOf(j.ten);
       const mays = mayList();
-      const ppl = r ? (groupOf(r.group)?.staff || []) : [];
+      const ppl = r ? (groupOf(r.group)?.staff || []).filter(isActive) : [];
       const pOpts = [...new Set([...ppl, ...(x.p && !ppl.includes(x.p) ? [x.p] : [])])].map(id => `<option value="${esc(id)}"${id === x.p ? ' selected' : ''}>${esc(shortName(id))}</option>`).join('');
       const mOpts = `<option value="0">-</option>` + mays.filter(m => !r || !(r.may || []).length || r.may.includes(m.type) || m.id === x.may)
         .map(m => `<option value="${m.id}"${m.id === x.may ? ' selected' : ''}>${esc(m.ten)}</option>`).join('');
@@ -784,7 +828,9 @@
     #bhyt-ttpt-panel .ct-opt { padding: 6px 10px; line-height: 1.9; border-bottom: 1px solid #ddd; }
     #bhyt-ttpt-panel .ct-khoa { max-width: 260px; font: 12px Arial; }
     #bhyt-ttpt-panel .ct-staff i { color: #00695c; font-style: normal; font-weight: bold; }
-    #bhyt-ttpt-panel .ct-staff label { margin-right: 6px; white-space: nowrap; }
+    #bhyt-ttpt-panel .ct-staff label { margin-right: 2px; white-space: nowrap; }
+    #bhyt-ttpt-panel .ct-tg { width: 44px; font: 11px Arial; margin-right: 6px; }
+    #bhyt-ttpt-panel .ct-staff s { margin-right: 6px; }
     #bhyt-ttpt-panel .ct-muted { color: #999; padding: 4px 0; }
     #bhyt-ttpt-panel .ct-cfg { display: none; overflow: auto; max-height: 40vh; padding: 6px 10px; background: #f3faf9; border-bottom: 1px solid #ddd; line-height: 1.9; }
     #bhyt-ttpt-panel .ct-cfg input[type=number] { width: 44px; }
