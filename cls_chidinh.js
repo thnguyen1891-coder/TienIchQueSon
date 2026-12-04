@@ -31,10 +31,51 @@
     }
     return fn() || null;
   }
+  // Hộp thông báo HIS: jAlert/jConfirm (#popup_container) hoặc hộp SmartCA (#smartca-alert, VD "Bệnh nhân có phiếu đã được ký số")
   function popup() {
     const c = $id('popup_container');
-    if (!shown(c)) return null;
-    return { text: ($id('popup_message')?.textContent || c.textContent || '').replace(/\s+/g, ' ').trim(), ok: $id('popup_ok'), cancel: $id('popup_cancel') };
+    if (shown(c)) {
+      const cancel = $id('popup_cancel');
+      return { text: ($id('popup_message')?.textContent || c.textContent || '').replace(/\s+/g, ' ').trim(), ok: $id('popup_ok'), cancel: shown(cancel) ? cancel : null };
+    }
+    const s = $id('smartca-alert');
+    if (shown(s)) {
+      const cancel = Array.from(s.querySelectorAll('.smartca-alert-button')).find(b => shown(b) && !b.classList.contains('smartca-alert-button-confirm'));
+      return { text: (s.querySelector('.smartca-alert-content')?.textContent || s.textContent || '').replace(/\s+/g, ' ').trim(),
+        ok: s.querySelector('.smartca-alert-button-confirm'), cancel: cancel || null };
+    }
+    return null;
+  }
+  let setStatus = () => {};
+  // policy 'wait': hộp HỎI (có nút Hủy - VD "đã chỉ định trong cùng ngày", "còn thời hạn", "vượt quá số lần") -> chờ bạn tự bấm trên HIS
+  //        'ok'  : tự bấm Tiếp tục. Hộp chỉ có 1 nút (thông báo) -> luôn tự bấm.
+  async function settle(p, log, policy) {
+    log(`      HIS ${p.cancel ? 'hỏi' : 'báo'}: "${p.text}"`);
+    if (p.cancel && policy === 'wait') {
+      log('      ⏸ Đang chờ bạn chọn Tiếp tục / Hủy trên HIS...');
+      setStatus('⏸ HIS đang hỏi - bấm Tiếp tục hoặc Hủy trên hộp thông báo của HIS');
+      const gone = await waitFor(() => !popup(), 180000, 300);
+      setStatus('');
+      if (!gone) throw new Error('Quá 3 phút chưa trả lời hộp hỏi của HIS -> dừng');
+      return;
+    }
+    p.ok?.click();
+    await waitFor(() => !popup(), 3000, 100);
+  }
+  // Chờ cond() đúng, xử lý hộp thông báo dọc đường. Sau hộp thông báo mà quá 3,5 giây cond vẫn sai -> 'fail' (HIS chặn)
+  async function waitDone(cond, timeout, log, policy) {
+    let t0 = Date.now(), lastPop = 0;
+    const msgs = [];
+    while (Date.now() - t0 < timeout) {
+      if (stop) throw new Error('Đã dừng');
+      const p = popup();
+      if (p) { msgs.push(p.text); await settle(p, log, policy); lastPop = t0 = Date.now(); continue; }
+      const v = cond();
+      if (v) return { v, msgs };
+      if (lastPop && Date.now() - lastPop > 3500) return { v: null, msgs };
+      await sleep(150);
+    }
+    return { v: cond() || null, msgs };
   }
   async function closePopup(useOk = true) {
     const p = popup();
@@ -49,13 +90,13 @@
   // ---- 3 loại CLS: id nút / lưới / cột trên HIS ----
   const TYPES = {
     xn: { label: 'Xét nghiệm', short: 'XN', open: 'xetnghiem_bt', them: 'them_xn', luu: 'luu_xn', xoa: 'xoa_xn', dong: 'dong_xn',
-      grids: ['list_xn_bhyt', 'list_xn_yeucau'], phieu: 'list_xn_phieu', chon: 'list_xn_chon', so: 'sophieuxn', grpSel: 'phongxn', soCol: 'SO_PHIEU_XN',
+      grids: ['list_xn_bhyt', 'list_xn_yeucau'], phieu: 'list_xn_phieu', chon: 'list_xn_chon', so: 'sophieuxn', grpSel: 'phongxn', soCol: 'SO_PHIEU_XN', grpCol: 'MA_PHONG_XN',
       ma: 'MA_XN', ten: 'TEN_XN', loai: 'TEN_LOAI_XN', gia: 'GIA_XN' },
     cdha: { label: 'Chẩn đoán hình ảnh', short: 'CĐHA', open: 'cdha_bt', them: 'them_cdha', luu: 'luu_cdha', xoa: 'xoa_cdha', dong: 'dong_cdha',
-      grids: ['list_cdha_bhyt', 'list_cdha_yeucau'], phieu: 'list_cdha_phieu', chon: 'list_cdha_chon', so: 'sophieucdha', grpSel: 'phongcdha', soCol: 'SO_PHIEU_CDHA',
+      grids: ['list_cdha_bhyt', 'list_cdha_yeucau'], phieu: 'list_cdha_phieu', chon: 'list_cdha_chon', so: 'sophieucdha', grpSel: 'phongcdha', soCol: 'SO_PHIEU_CDHA', grpCol: 'MA_PHONG_CDHA',
       ma: 'MA_CDHA', ten: 'TEN_CDHA', loai: 'TEN_LOAI_CDHA', gia: 'GIA_CDHA' },
     tt: { label: 'Thủ thuật - PT - VLTL', short: 'TT', open: 'ttpt_bt', them: 'them_ttpt', luu: 'luu_ttpt', xoa: 'xoa_ttpt', dong: 'dong_ttpt',
-      grids: ['list_ttpt_bhyt', 'list_ttpt_yeucau'], phieu: 'list_ttpt_phieu', chon: 'list_ttpt_chon', so: 'sophieuttpt', grpSel: 'loaittpt', soCol: 'SO_PHIEU_DICHVU',
+      grids: ['list_ttpt_bhyt', 'list_ttpt_yeucau'], phieu: 'list_ttpt_phieu', chon: 'list_ttpt_chon', so: 'sophieuttpt', grpSel: 'loaittpt', soCol: 'SO_PHIEU_DICHVU', grpCol: 'MA_LOAI_DICHVU',
       ma: 'MA_DV', ten: 'TEN_DV', loai: 'TEN_LOAIHINH', gia: 'GIA_DV' }
   };
   const TT_LOAI = ['TT', 'PT', 'VLTL', 'SAN']; // bỏ "KHÔNG SỬ DỤNG", "Thăm dò chức năng (không dùng)"
@@ -155,28 +196,26 @@
     await stableRows(T.chon, 800, 6000);
     return true;
   }
-  async function existingCodes(T) {
-    const codes = new Map();
-    for (const so of rowsOf(T.phieu).map(r => soOf(T, r))) {
-      if (!await openPhieu(T, so)) continue;
-      for (const c of rowsOf(T.chon)) codes.set(gcell(c, T.chon, T.ma), so);
+  // Các phiếu CLS sẵn có của phiếu điều trị: số phiếu, phòng/loại, khóa (đã có kết quả / đã thanh toán), mã DV đã chỉ định
+  async function existingPhieu(T) {
+    const list = [];
+    for (const r of rowsOf(T.phieu)) {
+      list.push({ so: soOf(T, r), grp: gcell(r, T.phieu, T.grpCol),
+        locked: gcell(r, T.phieu, 'TRANG_THAI_XET_NGHIEM') === '1' || gcell(r, T.phieu, 'DA_THANH_TOAN') === '1', codes: [] });
     }
-    return codes;
+    for (const p of list) {
+      if (!await openPhieu(T, p.so)) continue;
+      p.codes = rowsOf(T.chon).map(c => gcell(c, T.chon, T.ma));
+    }
+    return list;
   }
-  // Chờ Lưu xong: tự bấm Đồng ý các hộp hỏi "bạn có muốn tiếp tục"; báo lỗi nếu HIS cảnh báo rồi không lưu
-  async function saveAndWait(T, log) {
+  // Bấm Lưu và chờ xong; hộp hỏi xử lý theo `policy`. Trả về false nếu HIS không lưu (bạn bấm Hủy / HIS chặn)
+  async function saveAndWait(T, log, policy) {
     $id(T.luu).click();
-    const msgs = [];
-    let lastPop = 0;
-    const ok = await waitFor(() => {
-      const p = popup();
-      if (p) { msgs.push(p.text); (p.ok || p.cancel)?.click(); lastPop = Date.now(); return null; }
-      if ($id(T.luu).disabled) return 'ok';
-      // HIS báo (VD "Chỉ định CLS trái ngày đang bị khóa") rồi không lưu
-      return lastPop && Date.now() - lastPop > 3500 ? 'fail' : null;
-    }, 20000, 200);
-    msgs.forEach(m => log(`      HIS báo: "${m}"`));
-    if (ok !== 'ok') throw new Error(`${T.label}: bấm Lưu nhưng HIS chưa lưu (${msgs.join(' | ') || 'quá 20 giây'})`);
+    const { v, msgs } = await waitDone(() => $id(T.luu).disabled && 'ok', 20000, log, policy);
+    if (v) return true;
+    log(`      ⚠ ${T.label}: HIS chưa lưu${msgs.length ? '' : ' (quá 20 giây)'}`);
+    return false;
   }
   async function deletePhieu(T, so, log) {
     await openPhieu(T, so);
@@ -185,24 +224,38 @@
     if (p && /xóa/i.test(p.text) && p.text.includes(so)) { await closePopup(true); await sleep(600); await closePopup(true); log(`      Đã xóa phiếu rỗng ${so}`); }
     else if (p) { await closePopup(false); log(`      ⚠ Không xóa được phiếu rỗng ${so} - xóa tay`); }
   }
+  const gSigOf = T => T.grids.map(g => rowsOf(g).length + ':' + rowsOf(g).slice(0, 3).map(x => gcell(x, g, T.ma)).join(',')).join('|');
+  const gridOf = T => (!rowsOf(T.grids[0]).length && T.grids[1] && rowsOf(T.grids[1]).length) ? T.grids[1] : T.grids[0];
 
-  // 1 nhóm (cùng phòng / cùng loại) -> 1 phiếu CLS
-  async function orderGroup(T, grp, items, log) {
-    setSel(T.grpSel, grp);
-    await sleep(500);
-    const soOld = $id(T.so)?.value || '';
-    const nOld = rowsOf(T.phieu).length;
-    const gSig = () => T.grids.map(g => rowsOf(g).length + ':' + rowsOf(g).slice(0, 3).map(x => gcell(x, g, T.ma)).join(',')).join('|');
-    const sigOld = gSig();
-    $id(T.them).click();
-    const r = await waitFor(() => (popup() && 'popup') || ((($id(T.so)?.value || '') !== soOld || rowsOf(T.phieu).length > nOld) && !$id(T.luu).disabled && 'ok'), 15000, 150);
-    if (r === 'popup') throw new Error(`${T.label}: bấm Thêm, HIS báo "${await closePopup(true)}"`);
-    if (!r) throw new Error(`${T.label}: bấm Thêm nhưng HIS chưa tạo phiếu`);
-    const so = $id(T.so).value;
-    await waitFor(() => gSig() !== sigOld, 5000, 150); // lưới DV nạp lại cho phiếu mới
-    let g = T.grids[0];
-    await stableRows(g, 900, 15000);
-    if (!rowsOf(g).length && T.grids[1] && rowsOf(T.grids[1]).length) g = T.grids[1];
+  // 1 phiếu CLS: tạo mới (Thêm) hoặc thêm vào phiếu sẵn có `target` -> tick -> Lưu -> kiểm tra
+  async function orderGroup(T, grp, items, log, policy, target) {
+    let so, isNew = false;
+    if (target) {
+      // Bấm phiếu cũ: HIS nạp lại lưới DV (DV cũ đã tick sẵn). Phải chờ nạp xong mới tick, nếu không lưới nạp lại sẽ xóa dấu tick
+      so = target;
+      const sigOld = gSigOf(T);
+      if (!await openPhieu(T, so)) throw new Error(`Không thấy phiếu ${so}`);
+      await waitFor(() => gSigOf(T) !== sigOld, 3000, 150);
+      await stableRows(gridOf(T), 1000, 15000);
+      const nChon = rowsOf(T.chon).length;
+      await waitFor(() => document.querySelectorAll(`#${gridOf(T)} input[type=checkbox]:checked`).length >= nChon, 4000, 150);
+      await sleep(300);
+      if ($id(T.luu).disabled) throw new Error(`Phiếu ${so}: HIS không cho sửa (nút Lưu khóa)`);
+    } else {
+      setSel(T.grpSel, grp);
+      await sleep(500);
+      const soOld = $id(T.so)?.value || '';
+      const nOld = rowsOf(T.phieu).length;
+      const sigOld = gSigOf(T);
+      $id(T.them).click();
+      // Có thể có hộp SmartCA "Bệnh nhân có phiếu đã được ký số..." -> Xác nhận rồi HIS vẫn tạo phiếu
+      const { v, msgs } = await waitDone(() => (($id(T.so)?.value || '') !== soOld || rowsOf(T.phieu).length > nOld) && !$id(T.luu).disabled && 'ok', 15000, log, policy);
+      if (!v) throw new Error(`${T.label}: bấm Thêm nhưng HIS chưa tạo phiếu${msgs.length ? ` (${msgs.join(' | ')})` : ''}`);
+      so = $id(T.so).value; isNew = true;
+      await waitFor(() => gSigOf(T) !== sigOld, 5000, 150); // lưới DV nạp lại cho phiếu mới
+      await stableRows(gridOf(T), 900, 15000);
+    }
+    const g = gridOf(T);
     const ticked = [], miss = [];
     for (const it of items) {
       const tr = rowsOf(g).find(x => gcell(x, g, T.ma) === it.ma);
@@ -214,8 +267,9 @@
       ticked.push(it);
     }
     miss.forEach(it => log(`      ⚠ Không thấy trên lưới HIS: ${it.dmdc} ${it.ten}`));
-    if (!ticked.length) { log(`    Phiếu ${so}: không tick được dịch vụ nào`); await deletePhieu(T, so, log); return { ok: [], miss }; }
-    await saveAndWait(T, log);
+    const empty = async () => { if (isNew) { await openPhieu(T, so); if (!rowsOf(T.chon).length) await deletePhieu(T, so, log); } };
+    if (!ticked.length) { log(`    Phiếu ${so}: không tick được dịch vụ nào`); await empty(); return { ok: [], miss }; }
+    if (!await saveAndWait(T, log, policy)) { await empty(); return { ok: [], miss: [...miss, ...ticked] }; }
     // Kiểm tra: mở lại đúng phiếu vừa lưu, đọc lưới "đã chọn"
     const want = new Set(ticked.map(x => x.ma));
     await sleep(800);
@@ -223,12 +277,14 @@
     await waitFor(() => rowsOf(T.chon).filter(x => want.has(gcell(x, T.chon, T.ma))).length >= want.size, 6000, 200);
     const got = new Set(rowsOf(T.chon).map(x => gcell(x, T.chon, T.ma)));
     const saved = ticked.filter(x => got.has(x.ma)), lost = ticked.filter(x => !got.has(x.ma));
-    if (saved.length) log(`    ✅ Phiếu ${so}: ${saved.map(x => x.ten).join('; ')}`);
+    if (saved.length) log(`    ✅ Phiếu ${so}${isNew ? ' (mới)' : ' (thêm vào)'}: ${saved.map(x => x.ten).join('; ')}`);
     lost.forEach(it => log(`      ⚠ Đã tick nhưng không thấy trong danh sách đã chọn: ${it.ten} - kiểm tra lại`));
     return { ok: saved, miss: [...miss, ...lost] };
   }
 
-  async function orderType(t, items, log) {
+  // opt.mode: 'chung' (mỗi phòng/loại 1 phiếu) | 'rieng' (mỗi DV 1 phiếu); item.rieng = tách riêng DV đó
+  // opt.gop: chế độ chung -> thêm vào phiếu CLS sẵn có cùng phòng/loại (chưa có kết quả) thay vì tạo phiếu mới
+  async function orderType(t, items, log, opt) {
     const T = TYPES[t];
     $id(T.open).click();
     if (!await waitFor(() => shown($id(T.them)), 10000, 150)) throw new Error(`Không mở được hộp ${T.label}`);
@@ -237,14 +293,28 @@
     await stableRows(T.phieu, 800, 8000);
     const res = { ok: [], miss: [], dup: [] };
     try {
-      const have = await existingCodes(T);
-      const todo = items.filter(it => { if (have.has(it.ma)) { res.dup.push(it); log(`    ⏭ Đã có sẵn (phiếu ${have.get(it.ma)}): ${it.ten}`); return false; } return true; });
-      const groups = new Map();
-      todo.forEach(it => { if (!groups.has(it.grp)) groups.set(it.grp, []); groups.get(it.grp).push(it); });
-      for (const [grp, list] of groups) {
+      const have = await existingPhieu(T);
+      const where = ma => have.find(p => p.codes.includes(ma));
+      const todo = items.filter(it => { const p = where(it.ma); if (p) { res.dup.push(it); log(`    ⏭ Đã có sẵn (phiếu ${p.so}): ${it.ten}`); return false; } return true; });
+      // Chia phiếu
+      const jobs = [], byGrp = new Map();
+      for (const it of todo) {
+        if (opt.mode === 'rieng' || it.rieng) { jobs.push({ grp: it.grp, list: [it] }); continue; }
+        if (!byGrp.has(it.grp)) { const j = { grp: it.grp, list: [] }; byGrp.set(it.grp, j); jobs.push(j); }
+        byGrp.get(it.grp).list.push(it);
+      }
+      for (const j of jobs) {
         if (stop) throw new Error('Đã dừng');
-        log(`  ${T.label} - ${list[0].grpName}: ${list.length} dịch vụ`);
-        const r = await orderGroup(T, grp, list, log);
+        const shared = j.list.length > 1 || !(opt.mode === 'rieng' || j.list[0].rieng);
+        const tg = shared && opt.gop ? have.filter(p => p.grp === j.grp && !p.locked).pop() : null;
+        log(`  ${T.label} - ${j.list[0].grpName}: ${j.list.length} DV -> ${tg ? `thêm vào phiếu ${tg.so}` : 'phiếu mới'}`);
+        let r;
+        try { r = await orderGroup(T, j.grp, j.list, log, opt.policy, tg && tg.so); }
+        catch (e) {
+          if (e.message === 'Đã dừng' || !tg) throw e;
+          log(`      ⚠ ${e.message} -> tạo phiếu mới`);
+          r = await orderGroup(T, j.grp, j.list, log, opt.policy, null);
+        }
         res.ok.push(...r.ok); res.miss.push(...r.miss);
       }
     } finally {
@@ -254,7 +324,7 @@
     return res;
   }
 
-  async function run(stt, items, log) {
+  async function run(stt, items, log, opt) {
     const pt = ctx();
     await pickPdt(stt);
     if ($id('bt_cls')?.disabled) {
@@ -276,7 +346,7 @@
         const list = items.filter(x => x.t === t);
         if (!list.length) continue;
         if (stop) throw new Error('Đã dừng');
-        const r = await orderType(t, list, log);
+        const r = await orderType(t, list, log, opt);
         sum.ok.push(...r.ok); sum.miss.push(...r.miss); sum.dup.push(...r.dup);
       }
     } finally {
@@ -325,13 +395,38 @@
       <div class="cl-res"></div>
       <div class="cl-sel-h">Đã chọn: <span class="cl-sum"></span> <a href="#" class="cl-clear">Bỏ hết</a></div>
       <div class="cl-sel"></div>
+      <div class="cl-opt">
+        Phiếu CLS: <label><input type="radio" name="cl-mode" value="chung" checked> <b>Chung phiếu</b></label>
+        <label><input type="radio" name="cl-mode" value="rieng"> <b>Mỗi DV 1 phiếu riêng</b></label>
+        <span class="cl-hint">(chung: mỗi phòng/loại 1 phiếu - HIS bắt buộc tách XN / Siêu âm / X quang / TT / PT...; tick "riêng" ở từng DV để tách)</span><br>
+        <label class="cl-gopl"><input type="checkbox" class="cl-gop"> Thêm vào phiếu CLS đã có của phiếu điều trị (cùng phòng/loại, chưa có kết quả) thay vì tạo phiếu mới</label><br>
+        Khi HIS hỏi (đã chỉ định trong ngày, còn thời hạn, vượt số lần...): <select class="cl-pol">
+          <option value="wait">Dừng chờ tôi chọn trên HIS</option><option value="ok">Tự bấm Tiếp tục</option></select>
+      </div>
       <div class="cl-actions"><button type="button" class="cl-go">Chỉ định</button><button type="button" class="cl-stop" disabled>Dừng</button></div>
+      <div class="cl-status"></div>
       <div class="cl-log"></div>`;
     document.body.appendChild(panel);
     const $ = s => panel.querySelector(s);
 
     const picked = new Map(); // k -> item
+    const riengSet = new Set(); // k của DV muốn tách phiếu riêng (chế độ chung phiếu)
     let armed = 0;
+    setStatus = m => { $('.cl-status').textContent = m; };
+    const mode = () => (panel.querySelector('input[name="cl-mode"]:checked') || {}).value || 'chung';
+    const OPT_KEY = 'clsChiDinhOpt';
+    const saveOpt = () => { try { chrome.storage.local.set({ [OPT_KEY]: { mode: mode(), gop: $('.cl-gop').checked, pol: $('.cl-pol').value } }); } catch (_) {} };
+    try {
+      chrome.storage.local.get(OPT_KEY, v => {
+        const o = v && v[OPT_KEY];
+        if (!o) return;
+        const r = panel.querySelector(`input[name="cl-mode"][value="${o.mode}"]`); if (r) r.checked = true;
+        $('.cl-gop').checked = !!o.gop;
+        if (o.pol) $('.cl-pol').value = o.pol;
+        syncMode();
+      });
+    } catch (_) {}
+    function syncMode() { $('.cl-gopl').style.opacity = mode() === 'chung' ? 1 : 0.45; $('.cl-gop').disabled = mode() !== 'chung'; renderSel(); }
     const TAG = { xn: 'XN', cdha: 'CĐHA', tt: 'TT' };
     const log = m => { const d = document.createElement('div'); d.textContent = m; $('.cl-log').appendChild(d); $('.cl-log').scrollTop = 1e9; };
     const disarm = () => { armed = 0; $('.cl-go').textContent = 'Chỉ định'; $('.cl-go').classList.remove('armed'); };
@@ -340,7 +435,9 @@
       `<span class="cl-gia">${money(x.gia)}</span>${btn}</div>`;
     const renderSel = () => {
       const a = [...picked.values()];
-      $('.cl-sel').innerHTML = a.length ? a.map(x => line(x, '<b class="cl-rm" title="Bỏ">✕</b>')).join('') : '<div class="cl-empty">Chưa chọn dịch vụ nào - tìm ở ô trên rồi bấm +</div>';
+      const rg = x => mode() === 'chung'
+        ? `<label class="cl-rg" title="Tạo phiếu riêng cho dịch vụ này"><input type="checkbox" class="cl-rgc"${riengSet.has(x.k) ? ' checked' : ''}>riêng</label>` : '';
+      $('.cl-sel').innerHTML = a.length ? a.map(x => line(x, rg(x) + '<b class="cl-rm" title="Bỏ">✕</b>')).join('') : '<div class="cl-empty">Chưa chọn dịch vụ nào - tìm ở ô trên rồi bấm +</div>';
       $('.cl-sum').textContent = a.length ? `${a.length} DV - ${money(a.reduce((s, x) => s + x.gia, 0))} đ` : '';
       disarm();
     };
@@ -406,16 +503,31 @@
     });
     $('.cl-sel').addEventListener('click', e => {
       if (!e.target.classList.contains('cl-rm')) return;
-      picked.delete(e.target.closest('.cl-it').dataset.k); renderSel(); renderRes();
+      const k = e.target.closest('.cl-it').dataset.k;
+      picked.delete(k); riengSet.delete(k); renderSel(); renderRes();
     });
-    $('.cl-clear').addEventListener('click', e => { e.preventDefault(); picked.clear(); renderSel(); renderRes(); });
+    $('.cl-sel').addEventListener('change', e => {
+      if (!e.target.classList.contains('cl-rgc')) return;
+      const k = e.target.closest('.cl-it').dataset.k;
+      if (e.target.checked) riengSet.add(k); else riengSet.delete(k);
+      disarm();
+    });
+    panel.querySelectorAll('input[name="cl-mode"]').forEach(r => r.addEventListener('change', () => { syncMode(); saveOpt(); }));
+    $('.cl-gop').addEventListener('change', () => { saveOpt(); disarm(); });
+    $('.cl-pol').addEventListener('change', saveOpt);
+    $('.cl-clear').addEventListener('click', e => { e.preventDefault(); picked.clear(); riengSet.clear(); renderSel(); renderRes(); });
     $('.cl-setsel').addEventListener('change', async () => {
       const n = $('.cl-setsel').value;
       if (!n) return;
       const s = await getSets();
       const idx = catalog ? new Map(catalog.items.map(x => [x.k, x])) : new Map();
       let miss = 0;
-      (s[n] || []).forEach(x => { const y = idx.get(x.k) || (catalog ? null : x); if (y) picked.set(y.k, y); else miss++; });
+      (s[n] || []).forEach(x => {
+        const y = idx.get(x.k) || (catalog ? null : x);
+        if (!y) { miss++; return; }
+        picked.set(y.k, y);
+        if (x.rieng) riengSet.add(y.k); else riengSet.delete(y.k);
+      });
       if (miss) log(`⚠ Bộ "${n}": ${miss} dịch vụ không còn trong danh mục`);
       renderSel(); renderRes();
     });
@@ -424,7 +536,7 @@
       if (!n) { $('.cl-setname').focus(); return; }
       if (!picked.size) { log('Chưa chọn dịch vụ nào để lưu bộ'); return; }
       const s = await getSets();
-      s[n] = [...picked.values()].map(({ k, t, grp, grpName, ma, dmdc, ten, loai, gia }) => ({ k, t, grp, grpName, ma, dmdc, ten, loai, gia }));
+      s[n] = [...picked.values()].map(({ k, t, grp, grpName, ma, dmdc, ten, loai, gia }) => ({ k, t, grp, grpName, ma, dmdc, ten, loai, gia, rieng: riengSet.has(k) }));
       await putSets(s); $('.cl-setname').value = ''; await renderSets(); $('.cl-setsel').value = n;
       log(`Đã lưu bộ "${n}" (${s[n].length} DV)`);
     });
@@ -438,7 +550,8 @@
     $('.cl-go').addEventListener('click', async () => {
       if (running) return;
       const stt = $('.cl-pdt').value;
-      const items = [...picked.values()];
+      const opt = { mode: mode(), gop: mode() === 'chung' && $('.cl-gop').checked, policy: $('.cl-pol').value };
+      const items = [...picked.values()].map(x => ({ ...x, rieng: opt.mode === 'chung' && riengSet.has(x.k) }));
       if (!stt) { log('Chọn phiếu điều trị'); return; }
       if (!items.length) { log('Chưa chọn dịch vụ nào'); return; }
       const c = ctx();
@@ -453,17 +566,18 @@
       disarm();
       running = true; stop = false;
       $('.cl-go').disabled = true; $('.cl-stop').disabled = false; $('.cl-log').innerHTML = '';
-      log(`${c.name} - phiếu ${stt}: ${items.length} dịch vụ`);
+      log(`${c.name} - phiếu ${stt}: ${items.length} dịch vụ - ${opt.mode === 'rieng' ? 'mỗi DV 1 phiếu' : `chung phiếu${opt.gop ? ', thêm vào phiếu sẵn có' : ''}`}` +
+        ` - HIS hỏi: ${opt.policy === 'wait' ? 'chờ bạn chọn' : 'tự Tiếp tục'}`);
       try {
-        const r = await run(stt, items, log);
+        const r = await run(stt, items, log, opt);
         log(`—— Kết quả: ✅ ${r.ok.length} đã chỉ định | ⏭ ${r.dup.length} đã có sẵn | ⚠ ${r.miss.length} không làm được`);
         r.miss.forEach(x => log(`  ⚠ ${x.dmdc} ${x.ten}`));
-        if (r.ok.length || r.dup.length) { [...r.ok, ...r.dup].forEach(x => picked.delete(x.k)); renderSel(); renderRes(); }
+        if (r.ok.length || r.dup.length) { [...r.ok, ...r.dup].forEach(x => { picked.delete(x.k); riengSet.delete(x.k); }); renderSel(); renderRes(); }
       } catch (e) {
         log('❌ ' + e.message);
         await closePopup(true).catch(() => {});
         log('⚠ Kiểm tra lại hộp Cận lâm sàng / phiếu điều trị trên HIS (có thể đang mở dở).');
-      } finally { running = false; $('.cl-go').disabled = false; $('.cl-stop').disabled = true; }
+      } finally { running = false; setStatus(''); $('.cl-go').disabled = false; $('.cl-stop').disabled = true; }
     });
   }
 
@@ -499,6 +613,14 @@
     #bhyt-cls-panel .cl-add, #bhyt-cls-panel .cl-ok, #bhyt-cls-panel .cl-rm { flex: none; width: 16px; text-align: center; cursor: pointer; }
     #bhyt-cls-panel .cl-add { color: #00695c; font-size: 15px; } #bhyt-cls-panel .cl-ok { color: #2e7d32; } #bhyt-cls-panel .cl-rm { color: #c62828; }
     #bhyt-cls-panel .cl-empty { padding: 6px; color: #888; }
+    #bhyt-cls-panel .cl-rg { flex: none; font-size: 11px; color: #555; cursor: pointer; white-space: nowrap; }
+    #bhyt-cls-panel .cl-rg input { margin: 0 2px 0 0; vertical-align: -2px; }
+    #bhyt-cls-panel .cl-opt { padding: 6px 10px 2px; line-height: 1.7; color: #004d40; }
+    #bhyt-cls-panel .cl-opt label { margin-right: 8px; cursor: pointer; }
+    #bhyt-cls-panel .cl-hint { color: #777; font-size: 11px; }
+    #bhyt-cls-panel .cl-pol { font: 12px Arial; }
+    #bhyt-cls-panel .cl-status { padding: 4px 10px; font-weight: bold; color: #bf360c; }
+    #bhyt-cls-panel .cl-status:empty { display: none; }
     #bhyt-cls-panel .cl-actions { display: flex; gap: 6px; padding: 6px 10px; }
     #bhyt-cls-panel button { padding: 3px 8px; font: bold 12px Arial; cursor: pointer; border-radius: 3px; border: 1px solid #999; background: #f5f5f5; }
     #bhyt-cls-panel .cl-go { background: #00695c; color: #fff; border-color: #004d40; }
