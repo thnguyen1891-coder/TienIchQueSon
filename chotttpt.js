@@ -118,18 +118,25 @@
     rules: [
       // Sắc thuốc: người TRỰC sắc theo mẻ, mỗi mẻ 120 phút tối đa 16 BN; chia cả NGOÀI giờ hành chính;
       // tạm thời KHÔNG bắt buộc mã máy (muốn gán máy: Nâng cao (JSON) -> may: ["sac"])
-      { re: 'sắc thuốc', dur: 120, nghi: 0, group: 'D', may: [], chung: true, me: 16, ngoaiGio: true, prio: 0 },
+      // lịch sử: các mẻ nối nhau 07:52 -> 09:53 -> 11:55 -> 13:56 (nghỉ 1-2 phút giữa 2 mẻ)
+      { re: 'sắc thuốc', dur: 120, nghi: 1, group: 'D', may: [], chung: true, me: 16, ngoaiGio: true, tu: '07:00', prio: 0 },
       { re: 'điện xung', dur: 15, nghi: 1, group: 'B', may: ['dx', 'btl'], prio: 1 },
       { re: 'siêu âm', dur: 15, nghi: 1, group: 'B', may: ['btl'], prio: 1 },
       { re: 'vận động|kéo giãn|kéo nắn|parafin', dur: 15, nghi: 1, group: 'B', may: [], prio: 1 },
-      { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: ['den'], prio: 2 },
+      // lịch sử: hồng ngoại do CHÍNH người làm hào châm làm tiếp ngay sau (nghỉ 5 phút), không có máy
+      { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: [], theo: 'châm', prio: 3.5 },
       { re: 'cấy chỉ', dur: 30, nghi: 5, group: 'C', may: [], prio: 4 },
       { re: 'điện châm|điện mãng châm|điện nhĩ châm', dur: 25, nghi: 5, group: 'A', may: ['cham'], tu: '07:30', prio: 3 },
       // Hào châm (08.0002.0224): lịch sử chốt 25 phút, không máy, y sĩ nhóm châm
       { re: 'hào châm', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 },
       { re: 'châm|xoa bóp|bấm huyệt|giác hơi|cứu', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 }
     ],
-    mayCuaNguoi: {},    // { maNV: { loaiMay: idMay } } - máy quen dùng của từng người
+    // { maNV: { loaiMay: idMay } } - máy quen dùng của từng người (lịch sử tháng 11: mỗi người 1 máy cố định)
+    mayCuaNguoi: {
+      49183853: { dx: '8960' }, 49186913: { dx: '8961' }, 49191353: { dx: '8962' },   // Yên, Thuận, BS Thao
+      49187173: { cham: '8952' }, 49008029: { cham: '8953' }, 49183873: { cham: '8954' }, // Thịnh, Sĩ, Hạ My
+      49008031: { cham: '8955' }, 49008030: { cham: '8956' }, 49198933: { cham: '8958' }  // Hiền, Hồng Vân, BS Trâm
+    },
     off: [],            // người vắng hôm nay (bỏ tick)
     truc: '',           // người trực (sắc thuốc) - nhóm có dịch vụ làm theo mẻ
     tuGio: {},          // { maNV: 'HH:MM' } - giờ bắt đầu làm thủ thuật (bác sĩ khám ngoài phòng khám trước)
@@ -153,6 +160,17 @@
           mig = true;
         }
         cfg.tuGio = cfg.tuGio || {};
+        // học từ lịch sử tháng 11 (1 lần): hồng ngoại đi kèm châm, mẻ sắc nối tiếp, máy cố định từng người
+        if (!cfg.hoc11) {
+          cfg.rules.forEach(r => {
+            if (/hồng ngoại/.test(r.re) && r.theo == null) Object.assign(r, { may: [], theo: 'châm', prio: 3.5 });
+            if (r.me && !r.nghi) r.nghi = 1;
+            if (r.me && !r.tu) r.tu = '07:00';
+          });
+          cfg.mayCuaNguoi = cfg.mayCuaNguoi || {};
+          for (const [id, f] of Object.entries(DEFAULT_CFG.mayCuaNguoi)) cfg.mayCuaNguoi[id] = Object.assign({}, f, cfg.mayCuaNguoi[id] || {});
+          cfg.hoc11 = 1; mig = true;
+        }
         if (mig) saveCfg();
         res(cfg);
       });
@@ -160,6 +178,13 @@
   });
   const ruleOf = ten => { const l = low(ten); return cfg.rules.find(r => { try { return new RegExp(r.re, 'i').test(l); } catch (_) { return false; } }) || null; };
   const groupOf = id => cfg.groups.find(g => g.id === id);
+  // Người trực (sắc thuốc): chọn ở ô "người trực", không chọn -> người đầu tiên của nhóm làm theo mẻ
+  const trucPid = () => {
+    if (cfg.truc && isActive(cfg.truc)) return cfg.truc;
+    const r = cfg.rules.find(x => x.me); const g = r && groupOf(r.group);
+    return (g ? g.staff : []).find(id => isActive(id) && !(cfg.off || []).includes(id)) || '';
+  };
+  const isWeekend = iso => { const [y, m, d] = iso.split('-').map(Number); const w = new Date(y, m - 1, d).getDay(); return w === 0 || w === 6; };
 
   // ---- Tải dữ liệu 1 ngày ----
   // items: dịch vụ chưa chốt; done: dịch vụ đã chốt (có giờ) - cả hai kèm thông tin BN để thao tác
@@ -278,6 +303,8 @@
       return null;
     };
     const off = new Set(cfg.off || []);
+    // Người trực sắc thuốc không làm thủ thuật trong ngày (lịch sử tháng 11: người trực 0 ca thủ thuật)
+    const truc = trucPid();
     // Gom theo BN (giờ chỉ định sớm nhất của BN), trong 1 BN: dịch vụ prio nhỏ trước
     // (các dịch vụ của 1 lần chỉ định lệch nhau vài giây -> không sắp theo giờ chỉ định từng dịch vụ)
     const bnStart = new Map();
@@ -293,13 +320,26 @@
       if (!r) { res.err = 'Chưa có quy tắc cho dịch vụ này (thêm ở ⚙ Cấu hình)'; continue; }
       if (r.me) { (batches[r.re] = batches[r.re] || []).push(res); continue; }
       const g = groupOf(r.group);
-      const people = (g ? g.staff : []).filter(id => !off.has(id) && isActive(id));
+      const all = (g ? g.staff : []).filter(id => !off.has(id) && isActive(id));
+      const people = all.filter(id => id !== truc).length ? all.filter(id => id !== truc) : all;
       if (!people.length) { res.err = `Nhóm "${g ? g.ten : r.group}" chưa có người làm hôm nay`; continue; }
       const cand = mays.filter(m => (r.may || []).includes(m.type));
       // BĐ phải SAU giờ chỉ định (HIS so cả giây) -> làm tròn xuống phút rồi cộng N (>= 1)
-      const earliest = Math.max(Math.floor((j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), toMin(r.tu || cfg.sang[0]));
+      let earliest = Math.max(Math.floor((j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), toMin(r.tu || cfg.sang[0]));
+      // Dịch vụ đi kèm (hồng ngoại sau hào châm): cùng người, làm ngay sau ca đó
+      let lead = null;
+      if (r.theo) {
+        let re = null; try { re = new RegExp(r.theo, 'i'); } catch (_) {}
+        lead = re && out.filter(o => o !== res && o.j.bn.MABENHNHAN === j.bn.MABENHNHAN && o.p && o.kt != null && o.rule && !o.rule.theo && re.test(low(o.j.ten)))
+          .sort((a, b) => b.kt - a.kt)[0];
+      }
+      const tryPeople = lead ? [[lead.p], people] : [people];
       let best = null;
-      for (const pid of people) {
+      for (const grp of tryPeople) {
+      if (best) break;
+      const e0 = lead && grp[0] === lead.p && grp.length === 1 ? Math.max(earliest, lead.kt + (lead.rule.nghi || 0)) : earliest;
+      for (const pid of grp) {
+        const earliest = e0;
         // bác sĩ: chỉ làm thủ thuật từ giờ đã nhập (trước đó khám ở phòng khám)
         let t = Math.max(earliest, toMin((cfg.tuGio || {})[pid]) ?? -1e9), guard = 0, may = '0';
         while (guard++ < 400) {
@@ -334,6 +374,7 @@
         const score = t * 1000 + (busy.cnt.get(pid) || 0);
         if (!best || score < best.score) best = { pid, t, may, score };
       }
+      }
       if (!best) { res.err = 'Hết giờ hoạt động / không còn người hoặc máy rảnh'; continue; }
       Object.assign(res, { p: best.pid, may: best.may, bd: best.t, kt: best.t + r.dur });
       if (r.may && r.may.length && best.may === '0') res.warn = cand.length ? '' : `Không có máy loại ${r.may.join('/')} trong DS máy HIS -> để trống`;
@@ -344,8 +385,8 @@
       const r = list[0].rule;
       const g = groupOf(r.group);
       const active = (g ? g.staff : []).filter(id => !off.has(id) && isActive(id));
-      // người trực chọn bằng nút tròn (không phụ thuộc tick vắng mặt ở nhóm khác)
-      const pid = cfg.truc && isActive(cfg.truc) ? cfg.truc : active[0];
+      // người trực chọn ở ô "người trực" (không phụ thuộc tick vắng mặt ở nhóm khác)
+      const pid = truc || active[0];
       if (!pid) { list.forEach(x => { x.err = `Chưa chọn người trực nhóm "${g ? g.ten : r.group}"`; }); continue; }
       const cand = mays.filter(m => (r.may || []).includes(m.type));
       const fav = (cfg.mayCuaNguoi[pid] || {});
@@ -621,6 +662,7 @@
     const renderStaff = () => {
       const off = new Set(cfg.off || []);
       const isMe = g => cfg.rules.some(r => r.me && r.group === g.id);
+      const truc = trucPid();
       $('.ct-staff').innerHTML = cfg.groups.map(g => {
         // nhóm làm theo mẻ (sắc thuốc): chọn NGƯỜI TRỰC trong toàn bộ nhân viên đang hoạt động
         if (isMe(g)) {
@@ -630,13 +672,14 @@
             <option value="">-- chọn người trực --</option>${staffOptions(truc, true)}</select></div>`;
         }
         return `<div><i>${esc(g.ten)}:</i> ${g.staff.length ? g.staff.map(id => !isActive(id) ? `<s class="ct-muted" title="${esc(staffName(id))} - không còn hoạt động trong DM nhân viên, không được xếp">${esc(shortName(id))}</s>`
+          : id === truc ? `<span class="ct-muted" title="${esc(staffName(id))} trực sắc thuốc hôm nay - không xếp thủ thuật">${esc(shortName(id))} (trực)</span>`
           : `<label title="${esc(staffName(id))}"><input type="checkbox" data-p="${esc(id)}"${off.has(id) ? '' : ' checked'}>${esc(shortName(id))}</label>` +
             (staffOf(id)?.bs ? `<input class="ct-tg" data-tg="${esc(id)}" value="${esc((cfg.tuGio || {})[id] || '')}" placeholder="từ giờ" title="Bác sĩ bắt đầu làm thủ thuật từ giờ này (trước đó khám ở phòng khám). Để trống = từ đầu giờ hành chính">` : '')).join(' ')
           : '<span class="ct-muted">(chưa có - bấm ⚙ Cấu hình)</span>'}</div>`;
       }).join('');
     };
     $('.ct-staff').addEventListener('change', e => {
-      if (e.target.classList.contains('ct-truc')) { cfg.truc = e.target.value; saveCfg(); disarm(); return; }
+      if (e.target.classList.contains('ct-truc')) { cfg.truc = e.target.value; saveCfg(); renderStaff(); disarm(); return; }
       if (e.target.dataset.tg) {
         const v = e.target.value.trim().replace(/^(\d{1,2})[h:.]?(\d{2})?$/, (_, h, m) => `${pad(h)}:${m || '00'}`);
         const id = e.target.dataset.tg;
@@ -802,6 +845,8 @@
         const cur = $('.ct-khoa').value || khoaSaved || ([...kh].find(k => /y học cổ truyền/i.test(k)) || '');
         $('.ct-khoa').innerHTML = '<option value="">(tất cả)</option>' + [...kh].sort().map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(k)}</option>`).join('');
         log(`Ngày ${day.dmy}: ${day.items.length} dịch vụ chưa chốt, ${day.done.length} đã chốt (cả viện).`);
+        if (isWeekend(iso)) log('⚠ Thứ 7/Chủ nhật: theo lịch sử, khoa chỉ sắc thuốc, không làm thủ thuật - các thủ thuật xếp hôm nay sẽ có cảnh báo.');
+        renderStaff();
         renderList(); status('');
       } catch (e) { status('❌ ' + e.message); } finally { running = false; busyUi(false); }
     };
@@ -821,7 +866,12 @@
       const picked = plan.filter(x => x.ck);
       if (!picked.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
       const res = schedule(day, picked.map(x => x.j));
-      for (const r of res) { const x = plan.find(y => y.j === r.j); Object.assign(x, { p: r.p, may: r.may !== '0' ? r.may : x.may, bd: r.bd, kt: r.kt, err: r.err, warn: r.warn || '' }); }
+      const we = isWeekend(day.iso);
+      for (const r of res) {
+        const x = plan.find(y => y.j === r.j);
+        const warn = [r.warn, we && r.rule && !r.rule.me && !r.err ? 'Cuối tuần khoa thường không làm thủ thuật (chỉ sắc thuốc)' : ''].filter(Boolean).join(' · ');
+        Object.assign(x, { p: r.p, may: r.may !== '0' ? r.may : x.may, bd: r.bd, kt: r.kt, err: r.err, warn });
+      }
       renderList(); disarm();
       const bad = res.filter(r => r.err).length;
       status(`Đã xếp ${res.length - bad}/${res.length} dịch vụ${bad ? ` · ${bad} không xếp được (dòng đỏ)` : ''}. Xem lại, sửa nếu cần rồi bấm "Chốt".`);
