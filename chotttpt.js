@@ -275,22 +275,37 @@
       const may = cand.find(m => r.may.some(tp => fav[tp] === m.id)) || cand[0] || null;
       const ready = x => Math.max(Math.floor((x.j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), toMin(r.tu || cfg.sang[0]));
       const pend = list.slice().sort((a, b) => ready(a) - ready(b));
-      let t = toMin(cfg.sang[0]), guard = 0;
-      while (pend.length && guard++ < 200) {
-        let t0 = fitSession(Math.max(t, ready(pend[0])), r.dur);
-        if (t0 == null) break;
-        // chỗ trống trên máy (ca sắc đã chốt trước đó cũng chiếm máy)
-        const cap = may ? may.cap : r.me;
-        const ex = may ? (busy.m.get(may.code) || []).filter(([a, b]) => t0 < b && a < t0 + r.dur) : [];
-        const room = Math.min(r.me, cap - ex.length);
-        if (room <= 0) { t = Math.ceil(Math.min(...ex.map(([, b]) => b))); continue; }
-        const mem = pend.filter(x => ready(x) <= t0).slice(0, room);
-        mem.forEach(x => {
-          Object.assign(x, { p: pid, may: may ? may.id : '0', bd: t0, kt: t0 + r.dur, warn: may ? '' : `Không có máy loại ${r.may.join('/')} -> để trống` });
+      const cap = may ? may.cap : r.me;
+      // chỗ trống trên máy trong [s, s+dur) (ca sắc đã chốt trước đó cũng chiếm máy)
+      const roomAt = s => Math.min(r.me, cap - (may ? (busy.m.get(may.code) || []).filter(([a, b]) => s < b && a < s + r.dur).length : 0));
+      // Giả lập: các mẻ nối tiếp từ giờ s trong 1 buổi (đến end); mẻ nào cũng lấy các thang đã sẵn sàng
+      const simulate = (s, end, rest) => {
+        const left = rest.slice(), plan = [];
+        while (left.length && s + r.dur <= end) {
+          const room = roomAt(s);
+          const mem = room > 0 ? left.filter(x => ready(x) <= s).slice(0, room) : [];
+          if (mem.length) { plan.push([s, mem]); mem.forEach(x => left.splice(left.indexOf(x), 1)); s += r.dur + (r.nghi || 0); }
+          else { const nx = left.find(x => ready(x) > s); if (room > 0 && nx) s = ready(nx); else s += 5; }
+        }
+        return plan;
+      };
+      // Mỗi buổi: thử các giờ bắt đầu mẻ đầu (giờ đầu buổi, giờ từng thang sẵn sàng),
+      // chọn giờ sắc được NHIỀU thang nhất trong buổi (bằng nhau -> sớm hơn). Tránh mẻ đầu chỉ 1-2 thang.
+      for (const [a, b] of [[toMin(cfg.sang[0]), toMin(cfg.sang[1])], [toMin(cfg.chieu[0]), toMin(cfg.chieu[1])]]) {
+        if (!pend.length) break;
+        const tries = [...new Set([a, ...pend.map(ready)])].filter(s => s >= a && s + r.dur <= b).sort((x, y) => x - y);
+        let best = null;
+        for (const s of tries) {
+          const pl = simulate(s, b, pend);
+          const n = pl.reduce((k, [, m]) => k + m.length, 0);
+          if (!best || n > best.n) best = { n, pl };
+        }
+        if (!best) continue;
+        for (const [s, mem] of best.pl) mem.forEach(x => {
+          Object.assign(x, { p: pid, may: may ? may.id : '0', bd: s, kt: s + r.dur, warn: may ? '' : `Không có máy loại ${r.may.join('/')} -> để trống` });
           pend.splice(pend.indexOf(x), 1);
-          busy.addJob({ bn: x.j.bn, p: pid, may: x.may, bd: t0, kt: t0 + r.dur }, r, mays);
+          busy.addJob({ bn: x.j.bn, p: pid, may: x.may, bd: s, kt: s + r.dur }, r, mays);
         });
-        t = t0 + r.dur + (r.nghi || 0);
       }
       pend.forEach(x => { x.err = 'Hết giờ hoạt động - không còn mẻ nào trong ngày'; });
     }
