@@ -291,6 +291,30 @@
     }
     return used;
   }
+  // ---- Liên kết công cụ "Chốt thủ thuật" (cấu hình chung trên máy: chrome.storage 'chotTtptCfg') ----
+  // - Bác sĩ có "từ giờ" làm thủ thuật: ra y lệnh (chỉ định) sau giờ đó dễ rơi vào lúc đang làm thủ thuật
+  //   cho BN khác -> CHECKXML R-XML-CROSS-PT-004
+  // - Giờ chỉ định thủ thuật quá muộn: không còn đủ giờ hành chính để làm (BĐ >= chỉ định + N phút, KT <= hết giờ chiều)
+  let chotCfg = null;
+  const loadChotCfg = () => new Promise(res => {
+    try { chrome.storage.local.get('chotTtptCfg', r => { chotCfg = (r && r.chotTtptCfg) || null; res(chotCfg); }); } catch (_) { res(null); }
+  });
+  try { chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch.chotTtptCfg) chotCfg = ch.chotTtptCfg.newValue || null; }); } catch (_) {}
+  loadChotCfg();
+  function chotWarns(m, hasTT) {
+    const out = [];
+    if (m == null) return out;
+    const c = chotCfg || {};
+    const bs = currentDoctor();
+    const tg = toMin((c.tuGio || {})[bs.ma]);
+    if (tg != null && m >= tg) out.push(`BS ${bs.ten || bs.ma} làm thủ thuật từ ${fmtMin(tg)}: chỉ định lúc ${fmtMin(m)} có thể trùng lúc đang làm thủ thuật cho BN khác (CHECKXML PT-004) - nên chỉ định trước ${fmtMin(tg)}`);
+    if (hasTT) {
+      const end = toMin((c.chieu || [])[1]) ?? 1020, sau = Math.max(1, +c.sauChiDinh || 8);
+      const last = end - sau - 15; // dịch vụ ngắn nhất 15 phút
+      if (m > last) out.push(`Giờ chỉ định thủ thuật ${fmtMin(m)} muộn: sau ${fmtMin(last)} không còn đủ giờ hành chính để làm (BĐ ≥ chỉ định + ${sau}p, KT trước ${fmtMin(end)})`);
+    }
+    return out;
+  }
   // Phút trống đầu tiên >= from
   const freeFrom = (from, used) => { let m = from; while (used.has(m) && m < 1439) m++; return used.has(m) ? null : m; };
   // Gợi ý: giờ lập tờ điều trị + 5 phút, lùi tới phút chưa dùng
@@ -660,6 +684,7 @@
       `<span class="cl-ma">${esc(x.dmdc)}</span><span class="cl-ten" title="${esc(x.ten)} | ${esc(x.loai)} | ${esc(x.grpName)}">${esc(x.ten)}</span>` +
       `<span class="cl-gia">${money(x.gia)}</span>${btn}</div>`;
     const renderSel = () => {
+      try { showUsed(); } catch (_) {} // cập nhật cảnh báo giờ (có/không có thủ thuật); lúc khởi tạo showUsed chưa có
       const a = [...picked.values()];
       const rg = x => mode() === 'chung'
         ? `<label class="cl-rg" title="Tạo phiếu riêng cho dịch vụ này"><input type="checkbox" class="cl-rgc"${riengSet.has(x.k) ? ' checked' : ''}>riêng</label>` : '';
@@ -744,7 +769,8 @@
       const m = toMin($('.cl-gio').value);
       const ks = [...usedNow.keys()].sort((a, b) => a - b);
       const self = ks.filter(k => !/^BN /.test(usedNow.get(k))), oth = ks.filter(k => /^BN /.test(usedNow.get(k)));
-      const clash = m != null && usedNow.has(m) ? ` <b style="color:#c62828">⚠ ${fmtMin(m)} trùng ${esc(usedNow.get(m))} - khi chạy sẽ lùi sang phút trống</b>` : '';
+      const clash = (m != null && usedNow.has(m) ? ` <b style="color:#c62828">⚠ ${fmtMin(m)} trùng ${esc(usedNow.get(m))} - khi chạy sẽ lùi sang phút trống</b>` : '') +
+        chotWarns(m, [...picked.values()].some(x => x.t === 'tt')).map(w => `<br><b style="color:#e65100">⚠ ${esc(w)}</b>`).join('');
       $('.cl-used').innerHTML = stt ? `Giờ lập tờ điều trị: <b>${esc(tdtTime(stt) || '?')}</b> | CLS của BN này: ${self.length ? esc(self.map(fmtMin).join(', ')) : 'chưa có'}` +
         ` | BS này với BN khác: <span title="${esc(oth.map(k => usedNow.get(k)).join('\n'))}">${oth.length ? esc(oth.map(fmtMin).join(', ')) : 'chưa có'}</span>` +
         (usedNow.info ? ` <span class="cl-hint">(${esc(usedNow.info)})</span>` : '') + `${clash}<br>` : '';
@@ -870,6 +896,8 @@
         armed = Date.now();
         $('.cl-go').textContent = `Bấm lần nữa: chỉ định ${items.length} DV vào phiếu ${stt}${opt.gio ? ` từ ${opt.gio}` : ''}`;
         $('.cl-go').classList.add('armed');
+        await loadChotCfg();
+        chotWarns(toMin(opt.gio), items.some(x => x.t === 'tt')).forEach(w => log('⚠ ' + w));
         return;
       }
       disarm();

@@ -73,7 +73,7 @@
       ]);
       const titled = new Map(hc.map(x => [String(x.MA_NHANVIEN), String(x.TEN_NHANVIEN || '').trim()]));
       staffAll = nv.map(x => ({
-        id: String(x.MA_NHANVIEN), ten: titled.get(String(x.MA_NHANVIEN)) || String(x.TEN_NHANVIEN || '').trim(),
+        id: String(x.MA_NHANVIEN), ten: titled.get(String(x.MA_NHANVIEN)) || String(x.TEN_NHANVIEN || '').trim(), ten0: String(x.TEN_NHANVIEN || '').trim(),
         khoa: String(x.MA_PHONGBAN || ''), cd: String(x.TEN_CHUCDANH || '').trim(), on: String(x.ENABLED) === '1',
         bs: /bác sĩ/i.test(String(x.TEN_CHUCDANH || ''))
       })).filter(x => x.id && x.ten);
@@ -197,6 +197,51 @@
     return { iso, dmy, items, done };
   }
 
+  // ---- Giờ Y LỆNH của bác sĩ (CHECKXML R-XML-CROSS-PT-004: đang làm thủ thuật cho BN A thì không được
+  //      ra y lệnh cho BN khác) = giờ lập tờ điều trị + giờ chỉ định CLS (XN/CĐHA/TTPT), BN nội trú của khoa ----
+  const P_ALL = '&_search=false&rows=1000000&page=1&sidx=&sord=asc';
+  const nameKey = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toUpperCase();
+  async function pool(tasks, n) {
+    const out = []; let i = 0;
+    await Promise.all(Array.from({ length: n }, async () => { while (i < tasks.length) { const k = i++; out[k] = await tasks[k](); } }));
+    return out;
+  }
+  // -> Map maNV -> [{ m (phút), bn (STT_BENHAN), what }]
+  async function ylenhTimes(iso, dmy, khoa, ids, onProg) {
+    const res = new Map();
+    if (!khoa || !ids.length) return res;
+    const idSet = new Set(ids.map(String));
+    const byName = new Map(ids.map(id => [nameKey(staffOf(id)?.ten0), String(id)]).filter(([k]) => k));
+    const add = (id, m, bn, what) => { if (m == null) return; if (!res.has(id)) res.set(id, []); res.get(id).push({ m, bn: String(bn), what }); };
+    const lists = await pool(['0', '1', '2', '8'].map(tt => () =>
+      getJson(`noitru_danhsachbenhnhantheokhoa?phongban=${encodeURIComponent(khoa)}&tt=${tt}&dvtt=${DVTT}&maphong=0${P_ALL}`).catch(() => [])), 4);
+    const bns = new Map();
+    lists.flat().forEach(b => { if (b.STT_BENHAN) bns.set(`${b.STT_BENHAN}|${b.STT_DOTDIEUTRI}`, b); });
+    let n = 0;
+    await pool([...bns.values()].map(b => async () => {
+      const pdts = (await getJson(`noitru_ds_dotdieutri?stt_benhan=${encodeURIComponent(b.STT_BENHAN)}&stt_dotdieutri=${encodeURIComponent(b.STT_DOTDIEUTRI || 1)}&dvtt=${DVTT}${P_ALL}`).catch(() => []))
+        .filter(r => String(r.NGAY_LAP || '').includes(dmy));
+      for (const p of pdts) {
+        const nl = String(p.TDT_NGUOILAP || '');
+        if (idSet.has(nl)) add(nl, relMin(String(p.NGAYGIOLAP_TDT || '').replace(/(\d{4})-(\d{2})-(\d{2})/, '$3/$2/$1'), dmy), b.STT_BENHAN, `lập tờ ĐT ${b.TEN_BENH_NHAN || ''}`);
+        for (const ep of ['noitru_xetnghiem_ds_phieuxetnghiem_svv', 'noitru_cdha_ds_phieu_svv', 'noitru_ttpt_ds_phieu_svv']) {
+          const rows = await getJson(`${ep}?url=${ca([p.STT_DIEUTRI, b.STT_BENHAN, b.STT_DOTDIEUTRI || 1, DVTT, iso, b.SOVAOVIEN, b.SOVAOVIEN_DT])}${P_ALL}`).catch(() => []);
+          for (const x of rows) {
+            const id = x.NGUOI_CHI_DINH != null && idSet.has(String(x.NGUOI_CHI_DINH)) ? String(x.NGUOI_CHI_DINH) : byName.get(nameKey(x.TEN_NHANVIEN));
+            if (id) add(id, relMin(`${x.NGAY_CHI_DINH || dmy} ${x.GIO_CHI_DINH}`, dmy), b.STT_BENHAN, `chỉ định CLS ${b.TEN_BENH_NHAN || ''}`);
+          }
+        }
+      }
+      onProg && onProg(++n, bns.size);
+    }), 6);
+    return res;
+  }
+  // Y lệnh của người `pid` cho BN KHÁC rơi vào [s, e] -> phút để nhảy tới (sau y lệnh cuối cùng trong khoảng); không có -> null
+  const ylJump = (yl, pid, s, e, bnKey) => {
+    const hit = ((yl && yl.get(String(pid))) || []).filter(y => y.bn !== String(bnKey) && y.m >= s && y.m <= e);
+    return hit.length ? Math.floor(Math.max(...hit.map(y => y.m))) + 1 : null;
+  };
+
   // ---- Lịch bận ----
   class Busy {
     constructor() { this.p = new Map(); this.m = new Map(); this.b = new Map(); this.cnt = new Map(); }
@@ -266,6 +311,8 @@
             nx = clash(busy.p.get(pid), t, e + r.nghi);
             const nb = clash(busy.b.get(j.bn.MABENHNHAN), t, e, +cfg.cachBN || 0);
             if (nb != null) nx = Math.max(nx ?? -1e9, nb);
+            const ny = ylJump(day.yl, pid, t, e, j.bn.STT_BENHAN); // không làm đè lúc chính người này ra y lệnh cho BN khác
+            if (ny != null) nx = Math.max(nx ?? -1e9, ny);
           }
           if (nx == null && cand.length) {
             // ưu tiên máy quen của người này, rồi các máy cùng loại
@@ -359,6 +406,10 @@
       if (x.kt <= x.bd) add(x, 'KT phải sau BĐ');
       if (r && x.kt - x.bd < r.dur) add(x, `chỉ ${x.kt - x.bd}p < ${r.dur}p`);
       if (r && !r.ngoaiGio && !inHours(x.bd, x.kt)) add(x, 'ngoài giờ hành chính');
+      if (x.p && !(r && r.chung)) {
+        const hit = ((day.yl && day.yl.get(String(x.p))) || []).filter(y => y.bn !== String(x.j.bn.STT_BENHAN) && y.m > x.bd && y.m < x.kt);
+        if (hit.length) add(x, `${shortName(x.p)} ra y lệnh lúc ${hit.map(y => hm(Math.floor(y.m))).join(', ')} (${hit[0].what.trim()}) trong lúc làm - CHECKXML PT-004`);
+      }
       const tg = toMin((cfg.tuGio || {})[x.p]);
       if (!x.old && tg != null && x.bd < tg && !(r && r.chung)) add(x, `${shortName(x.p)} làm thủ thuật từ ${hm(tg)}`);
       if (r && r.may && r.may.length && (!x.may || x.may === '0') && mays.some(m => r.may.includes(m.type))) add(x, 'thiếu mã máy');
@@ -734,6 +785,16 @@
         status('Đang tải...');
         // tải cả viện: người/máy dùng chung giữa các khoa -> lịch bận phải tính đủ; khoa chỉ để lọc hiển thị
         day = await loadDay(iso, null, (a, b) => status(`Đang tải ${a}/${b} BN...`));
+        // giờ y lệnh của các BÁC SĨ có trong nhóm làm thủ thuật (BN nội trú của khoa)
+        const docs = [...new Set(cfg.groups.flatMap(g => g.staff))].filter(id => staffOf(id)?.bs);
+        day.yl = new Map();
+        if (docs.length) {
+          try {
+            day.yl = await ylenhTimes(iso, day.dmy, mainKhoa(), docs, (a, b) => status(`Đang đọc giờ y lệnh của bác sĩ ${a}/${b} BN nội trú...`));
+            const nyl = [...day.yl.values()].reduce((k, a) => k + a.length, 0);
+            log(`Giờ y lệnh của ${docs.length} bác sĩ (lập tờ ĐT + chỉ định CLS, BN nội trú của khoa): ${nyl} lần - không xếp thủ thuật đè lên.`);
+          } catch (e) { log('⚠ Không đọc được giờ y lệnh của bác sĩ: ' + e.message); }
+        }
         plan = day.items.map(j => ({ j, rule: ruleOf(j.ten), p: '', may: j.mayHis, bd: null, kt: null, ck: false }));
         const kh = new Set([...day.items, ...day.done].map(j => j.bn.TENKHOA).filter(Boolean));
         const cur = $('.ct-khoa').value || khoaSaved || ([...kh].find(k => /y học cổ truyền/i.test(k)) || '');
