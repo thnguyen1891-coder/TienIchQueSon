@@ -1854,6 +1854,24 @@
     return cur && rowForCode(cur, code) ? 'Quá thời gian, phiếu vẫn còn chữ ký' : '';
   }
 
+  // Mở (lại) cửa sổ Ký số và xem dòng XML 4750 có chữ ký (có nút Hủy ký X) trong "Đã hoàn thành" không
+  async function rsVerifySigned(ctx, code) {
+    try {
+      handleMessageBoxes();
+      ctx.curTab = null; // buộc mở lại đúng tab (HIS có thể đã đóng / về tab đầu)
+      await ensureKhac(ctx, CODES[code].tab || 'Khác'); // tự mở lại cửa sổ Ký số nếu đã đóng
+      await setDoneView(ctx, true);
+      const cur = currentKySoFor(ctx) || ctx.ks;
+      const tr = await waitFor(() => cur && rowForCode(currentKySoFor(ctx) || cur, code), 4000, 200);
+      const signed = !!(tr && tr.querySelector('[data-type="btn-huy-ky-so"]'));
+      await setDoneView(ctx, false).catch(() => {});
+      return signed;
+    } catch (e) {
+      ctx.log('    (không kiểm tra lại được: ' + e.message + ')');
+      return false;
+    }
+  }
+
   async function rsProcess(x, dry, log) {
     const code = RS_CODE();
     log('  - tìm bệnh nhân...');
@@ -1870,7 +1888,14 @@
     await setDoneView(ctx, false);
     ctx.curTab = CODES[code].tab || 'Khác';
     const signAt = Date.now();
-    const s = await signOne(ctx, code);
+    let s = await signOne(ctx, code);
+    // Ký xong HIS có thể đóng cửa sổ / chuyển dòng sang "Đã hoàn thành" mà tool không bắt được thông báo
+    // -> trước khi báo lỗi, mở lại cửa sổ Ký số xem XML 4750 đã có chữ ký trong "Đã hoàn thành" chưa
+    // (bước hủy ký ở trên đã xác nhận lúc đó chưa có chữ ký, nên có chữ ký bây giờ = vừa ký thành công).
+    if (s.result !== 'ok' && !/^Đã ký/.test(s.note) && !stopRequested) {
+      log('  - chưa thấy "Đã ký" -> kiểm tra lại trong "Đã hoàn thành"...');
+      if (await rsVerifySigned(ctx, code)) s = { code, result: 'ok', note: 'Đã ký (kiểm tra lại: có chữ ký trong "Đã hoàn thành")' };
+    }
     // HIS gửi lại XML lên cổng -> có thể báo "Số lần gửi XML 130 ... vượt quá 1 lần" (tool tự Xác nhận)
     await waitFor(() => { handleMessageBoxes(); return lastInfoAt > signAt; }, 3000, 200);
     const open = findKySoScope();

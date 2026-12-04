@@ -290,7 +290,9 @@
     curKy = '';
     try {
       const q = await getQueue();
-      const list = q.filter(x => x.his === 'done' && (x.gd === 'deleted' || x.gd === 'absent') && x.up !== 'up');
+      // Kiểm tra cả HS báo lỗi khi ký lại (his = 'error'): nhiều khi HIS đã ký thành công nhưng tiện ích
+      // không bắt được thông báo -> nếu thấy trên cổng thì ghi nhận luôn là đã ký + đã lên cổng.
+      const list = q.filter(x => (x.his === 'done' || x.his === 'error') && (x.gd === 'deleted' || x.gd === 'absent') && x.up !== 'up');
       if (!list.length) { ui.log(q.length ? `${summary(q)}\n-> Không có HS nào đã ký lại trên HIS mà chưa xác nhận lên cổng.` : NOTHING(q)); return; }
       ui.log(`Kiểm tra ${list.length} HS đã ký lại trên HIS...`);
       list.sort((a, b) => a.ngayRa.slice(3, 10).localeCompare(b.ngayRa.slice(3, 10)));
@@ -306,18 +308,26 @@
             else await searchMonth(mm, yyyy, 'Tất cả', 'Tất cả');
             await filterName(x.name);
             const hit = readRows().filter(r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai));
+            // HS báo lỗi khi ký lại mà nay thấy trên cổng -> thật ra đã ký thành công
+            const fixHis = () => { if (x.his === 'error') { x.his = 'done'; x.hisNote = ''; x.upNote += ' · HIS báo lỗi nhưng thực tế đã ký'; } };
             if (pass === 'ok') {
-              if (hit.length) { x.up = 'up'; x.upNote = `Đã lên cổng${hit[0].gui ? ' (gửi ' + hit[0].gui + ')' : ''}`; ui.log(`✅ ${x.name}: ${x.upNote}`); }
+              if (hit.length) { x.up = 'up'; x.upNote = `Đã lên cổng${hit[0].gui ? ' (gửi ' + hit[0].gui + ')' : ''}`; fixHis(); ui.log(`✅ ${x.name}: ${x.upNote}`); }
               else x.up = 'notup';
             } else if (hit.some(r => /Đã đề nghị/i.test(r.dntt))) {
               // HS đã lên cổng và đã được đề nghị thanh toán -> coi là đã lên cổng
               const r = hit.find(rr => /Đã đề nghị/i.test(rr.dntt));
               x.up = 'up';
               x.upNote = `Đã lên cổng - ${r.dntt}${r.ks ? ' (' + r.ks + ')' : ''}${r.gui ? ', gửi ' + r.gui : ''}`;
+              fixHis();
               ui.log(`✅ ${x.name}: ${x.upNote}`);
             } else if (hit.length) {
               x.up = 'upbad'; x.upNote = 'Có trên cổng nhưng KHÔNG ở "Hồ sơ đúng - Chưa đề nghị TT" -> xem trên cổng';
+              fixHis();
               ui.log(`⚠ ${x.name}: ${x.upNote}`);
+            } else if (x.his === 'error') {
+              // Ký lại báo lỗi và cổng cũng chưa có -> giữ trạng thái lỗi để B3 ký lại
+              x.up = ''; x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) — HS đang báo lỗi ký lại, cần ký lại ở B3`;
+              ui.log(`❌ ${x.name}: ${x.upNote}`);
             } else { x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) -> chờ thêm rồi kiểm tra lại`; ui.log(`⏳ ${x.name}: ${x.upNote}`); }
           } catch (e) { ui.log(`❌ ${x.name}: ${e.message}`); }
           await saveQueue(q);
