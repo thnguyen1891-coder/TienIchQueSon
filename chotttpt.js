@@ -583,6 +583,7 @@
         <button type="button" class="ct-plan" title="Xếp giờ/người/máy cho các dịch vụ đã chọn - CHƯA lưu">Xếp lịch</button>
         <button type="button" class="ct-go">Chốt</button>
         <button type="button" class="ct-stop" disabled>Dừng</button>
+        <button type="button" class="ct-xls" disabled title="Xuất lịch đã xếp (người làm, máy, giờ BĐ-KT) ra file Excel">📥 Xuất Excel</button>
         <button type="button" class="ct-check" title="Soát các ca ĐÃ chốt trong ngày: trùng người/máy/BN, thiếu máy, thiếu phút">Kiểm tra ngày</button>
       </div>
       <div class="ct-status"></div>
@@ -744,6 +745,7 @@
       $('.ct-list').innerHTML = rows.length ? `<table class="ct-tb"><tr><th></th><th>Bệnh nhân</th><th>Dịch vụ</th><th>Chỉ định</th><th>Người làm</th><th>Máy</th><th>BĐ - KT</th></tr>${rows.map(([x, i]) => fmtRow(x, i)).join('')}</table>`
         : '<div class="ct-muted">Không có dịch vụ chưa chốt.</div>';
       showIssues(); count();
+      $('.ct-xls').disabled = !plan.some(x => x.ck && (x.bd != null || x.err));
     };
     const showIssues = () => {
       if (!day) return;
@@ -835,6 +837,43 @@
       if (!iss.size) { log('✅ Không thấy lỗi trùng người/máy/BN, thiếu máy, thiếu phút.'); return; }
       for (const [x, m] of iss) log(`❌ ${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${x.bd != null ? hm(x.bd) : '?'}-${x.kt != null ? hm(x.kt) : '?'} · ${shortName(x.p)}: ${[...new Set(m)].join('; ')}`);
       log(`—— ${iss.size} ca có vấn đề`);
+    });
+
+    // Xuất lịch đã xếp ra Excel: sheet "Lịch" theo giờ BĐ, sheet "Theo người" để phát cho từng người
+    $('.ct-xls').addEventListener('click', () => {
+      const list = plan.filter(x => x.ck && (x.bd != null || x.err));
+      if (!list.length) { status('Bấm "Xếp lịch" trước.'); return; }
+      const iss = showIssues() || new Map();
+      const mays = mayList();
+      const row = x => {
+        const j = x.j;
+        const note = [x.err, x.warn, ...new Set(iss.get(x) || [])].filter(Boolean).join('; ');
+        return [j.bn.MABENHNHAN || '', j.bn.TENBENHNHAN || '', j.bn.TENKHOA || '', j.ten || '', String(j.cdTxt || '').slice(11, 16),
+          x.p ? staffName(x.p) : '', (x.may && x.may !== '0') ? ((mays.find(m => m.id === x.may) || {}).ten || x.may) : '',
+          x.bd != null ? hm(x.bd) : '', x.kt != null ? hm(x.kt) : '', x.bd != null && x.kt != null ? x.kt - x.bd : '', note];
+      };
+      const head = ['STT', 'Mã BN', 'Bệnh nhân', 'Khoa', 'Dịch vụ', 'Giờ chỉ định', 'Người làm', 'Máy', 'Bắt đầu', 'Kết thúc', 'Số phút', 'Ghi chú'];
+      const byTime = [...list].sort((a, b) => (a.bd ?? 1e9) - (b.bd ?? 1e9) || String(a.j.bn.TENBENHNHAN).localeCompare(String(b.j.bn.TENBENHNHAN), 'vi'));
+      const byPerson = [...list].sort((a, b) => (a.p ? staffName(a.p) : '￿').localeCompare(b.p ? staffName(b.p) : '￿', 'vi') || (a.bd ?? 1e9) - (b.bd ?? 1e9));
+      const aoa = arr => [[`LỊCH THỦ THUẬT NGÀY ${day.dmy}`], [], head, ...arr.map((x, i) => [i + 1, ...row(x)])];
+      const fname = `Lich_thu_thuat_${day.iso}.xlsx`;
+      const lib = typeof XLSX !== 'undefined' ? XLSX : window.XLSX;
+      const dl = (blob, name) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
+      if (lib && lib.utils && lib.write) {
+        const wb = lib.utils.book_new();
+        const cols = [5, 12, 24, 22, 34, 9, 24, 18, 8, 8, 7, 50].map(wch => ({ wch }));
+        for (const [name, arr] of [['Lịch', byTime], ['Theo người', byPerson]]) {
+          const ws = lib.utils.aoa_to_sheet(aoa(arr));
+          ws['!cols'] = cols; ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: head.length - 1 } }];
+          ws['!autofilter'] = { ref: lib.utils.encode_range({ s: { r: 2, c: 0 }, e: { r: 2 + arr.length, c: head.length - 1 } }) };
+          lib.utils.book_append_sheet(wb, ws, name);
+        }
+        dl(new Blob([lib.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fname);
+      } else {
+        const csv = aoa(byTime).map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+        dl(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), fname.replace(/xlsx$/, 'csv'));
+      }
+      status(`Đã xuất ${list.length} dịch vụ ra ${fname}.`);
     });
 
     $('.ct-stop').addEventListener('click', () => { stop = true; status('Đang dừng sau dịch vụ hiện tại...'); });
