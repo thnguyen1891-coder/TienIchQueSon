@@ -1,0 +1,815 @@
+// Chốt thủ thuật hàng loạt - trang "Cập nhật kết quả thủ thuật phẫu thuật" (capnhatttpt)
+// 1. Tải DS dịch vụ thủ thuật CHƯA chốt của 1 ngày + các dịch vụ ĐÃ chốt (để biết người/máy/BN đang bận giờ nào)
+// 2. Xếp lịch: mỗi dịch vụ -> người làm (theo nhóm dịch vụ), máy, giờ BĐ-KT sao cho
+//    - BĐ > giờ chỉ định + N phút; nằm trong giờ hoạt động (sáng/chiều); KT = BĐ + số phút của dịch vụ
+//    - 1 người không làm 2 ca chồng giờ (trừ sắc thuốc); 1 máy không quá số BN tối đa (theo MÃ máy);
+//      1 BN không làm 2 dịch vụ chồng giờ (CHECKXML: trùng người thực hiện / trùng máy / thời gian DVKT)
+// 3. Chốt: thao tác như làm tay - chọn BN -> chọn dịch vụ -> Lưu máy -> mở kết quả -> điền giờ BĐ/KT,
+//    Bác sĩ TTPT (= người làm) -> Lưu. HIS tự kiểm tra lại các điều kiện của nó.
+(() => {
+  'use strict';
+  if (window.__bhytChotTtpt) return;
+  window.__bhytChotTtpt = true;
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const $id = id => document.getElementById(id);
+  const low = s => String(s || '').normalize('NFC').toLowerCase();
+  const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const shown = el => !!el && el.isConnected && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
+    && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+  let running = false, stop = false;
+
+  async function waitFor(fn, timeout, step = 150) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeout) {
+      if (stop) throw new Error('Đã dừng');
+      const v = fn();
+      if (v) return v;
+      await sleep(step);
+    }
+    return fn() || null;
+  }
+
+  // ---- Ngày giờ: phút tính từ 00:00 của ngày đang chốt ----
+  const pad = n => String(n).padStart(2, '0');
+  const hm = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+  const toMin = s => { const m = /^(\d{1,2}):(\d{2})/.exec(String(s || '').trim()); return m ? +m[1] * 60 + +m[2] : null; };
+  const isoToDmy = iso => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; };
+  // "dd/mm/yyyy HH:mm[:ss]" -> phút so với ngày dmy (ngày trước -> âm); trả về số thực (giây lẻ)
+  function relMin(s, dmy) {
+    const m = /(\d{2})\/(\d{2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(String(s || ''));
+    if (!m) return null;
+    const [d0, m0, y0] = dmy.split('/').map(Number);
+    const days = Math.round((new Date(+m[3], +m[2] - 1, +m[1]) - new Date(y0, m0 - 1, d0)) / 864e5);
+    return days * 1440 + +m[4] * 60 + +m[5] + (+m[6] || 0) / 60;
+  }
+
+  // ---- API của HIS (cùng tên miền, dùng cookie đăng nhập) ----
+  const ca = arr => encodeURIComponent(arr.map(x => (x == null ? '' : String(x)).replace('```', '').replace('&', '+')).join('```'));
+  async function getJson(u) {
+    const r = await fetch(u, { credentials: 'include' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${u.split('?')[0]}`);
+    const j = await r.json();
+    return Array.isArray(j) ? j : (j && j.rows) || [];
+  }
+  const inline = () => Array.from(document.scripts).filter(s => !s.src).map(s => s.textContent).join('\n');
+  let PHONG = '';
+  function phong() {
+    if (!PHONG) { const m = /var\s+phong\s*=\s*"(\d+)"/.exec(inline()); PHONG = m ? m[1] : ''; }
+    return PHONG;
+  }
+  const DVTT = '49008';
+  const dsBenhNhan = (iso, daxn) => getJson(`ttpt_ds_benhnhan_cothamso?url=${ca([DVTT, iso, phong(), daxn, '-1', '-1', '-1'])}`);
+  const dsDichVu = (r, da) => getJson(`ttpt_hienthi_chitiet_svv?url=${ca([r.NOITRU, r.SO_PHIEU, r.STT_BENHAN, r.STT_DOTDIEUTRI, r.STT_DIEUTRI, DVTT, r.SOVAOVIEN, r.SOVAOVIEN_NOI, r.SOVAOVIEN_DT_NOI, da])}`);
+  const ketQua = async (r, madv) => (await getJson(`pttt_select_ketqua_svv?url=${ca([r.SO_PHIEU, r.NOITRU, r.STT_BENHAN, r.STT_DOTDIEUTRI, r.STT_DIEUTRI, r.MA_KHAM_BENH, madv, DVTT, '0', r.SOVAOVIEN, r.SOVAOVIEN_NOI, r.SOVAOVIEN_DT_NOI])}`))[0] || null;
+  let staffCache = null;
+  async function staffList() {
+    if (!staffCache) {
+      const a = await getJson('noitru_hoichan_timkiem_bacsi?url=49008&searchTerm=&sidx=TEN_NHANVIEN&sord=asc&page=1&rows=1000');
+      staffCache = a.map(x => ({ id: String(x.MA_NHANVIEN), ten: String(x.TEN_NHANVIEN || '').trim() })).filter(x => x.id && x.ten);
+    }
+    return staffCache;
+  }
+  const staffName = id => (staffCache || []).find(s => s.id === String(id))?.ten || String(id || '');
+  const shortName = id => { const t = staffName(id).replace(/^[^.]*\.\s*/, '').trim().split(/\s+/); return t.slice(-2).join(' '); };
+
+  // ---- Máy: lấy từ ô "Máy TPTT" của trang; công suất theo MÃ máy (2 máy HIS trùng mã = 1 máy trên XML) ----
+  function mayList() {
+    const sel = $id('sttMayTTPT');
+    if (!sel) return [];
+    return Array.from(sel.options).filter(o => o.value && o.value !== '0').map(o => {
+      const t = o.text.trim();
+      const code = (/^\(([^)]+)\)/.exec(t) || [])[1] || o.value;
+      const ten = t.replace(/^\([^)]*\)/, '').replace(/\(Hoạt động\)/i, '').trim();
+      const l = low(t);
+      const type = /sắc thuốc|mxt\./.test(l) ? 'sac' : /btl|kết hợp siêu âm/.test(l) ? 'btl' : /điện xung|mđx\./.test(l) ? 'dx'
+        : /châm cứu|mđc\./.test(l) ? 'cham' : /khí dung|xkd\./.test(l) ? 'kd' : /hồng ngoại|đèn/.test(l) ? 'den' : 'khac';
+      return { id: o.value, code, ten, type, cap: type === 'sac' ? 16 : 1 };
+    });
+  }
+
+  // ---- Cấu hình (lưu trên máy) ----
+  const CFG_KEY = 'chotTtptCfg';
+  const DEFAULT_CFG = {
+    sauChiDinh: 8,      // BĐ sớm nhất = giờ chỉ định + N phút
+    cachBN: 1,          // 2 dịch vụ của cùng 1 BN cách nhau ít nhất N phút
+    sang: ['07:00', '11:30'], chieu: ['13:30', '17:00'],
+    groups: [
+      { id: 'A', ten: 'Châm - xoa bóp - đèn', staff: [] },
+      { id: 'B', ten: 'Điện xung - siêu âm - vận động', staff: [] },
+      { id: 'C', ten: 'Cấy chỉ', staff: [] },
+      { id: 'D', ten: 'Sắc thuốc', staff: [] }
+    ],
+    // Thứ tự quan trọng: dòng đầu tiên khớp tên dịch vụ được dùng. prio: cùng BN làm dịch vụ prio nhỏ trước
+    rules: [
+      // Sắc thuốc: người TRỰC sắc theo mẻ, mỗi mẻ 120 phút tối đa 16 BN (máy sắc thuốc 16 BN)
+      { re: 'sắc thuốc', dur: 120, nghi: 0, group: 'D', may: ['sac'], chung: true, me: 16, prio: 0 },
+      { re: 'điện xung', dur: 15, nghi: 1, group: 'B', may: ['dx', 'btl'], prio: 1 },
+      { re: 'siêu âm', dur: 15, nghi: 1, group: 'B', may: ['btl'], prio: 1 },
+      { re: 'vận động|kéo giãn|kéo nắn|parafin', dur: 15, nghi: 1, group: 'B', may: [], prio: 1 },
+      { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: ['den'], prio: 2 },
+      { re: 'cấy chỉ', dur: 30, nghi: 5, group: 'C', may: [], prio: 4 },
+      { re: 'điện châm|điện mãng châm|điện nhĩ châm', dur: 25, nghi: 5, group: 'A', may: ['cham'], tu: '07:30', prio: 3 },
+      { re: 'châm|xoa bóp|bấm huyệt|giác hơi|cứu', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 }
+    ],
+    mayCuaNguoi: {},    // { maNV: { loaiMay: idMay } } - máy quen dùng của từng người
+    off: [],            // người vắng hôm nay (bỏ tick)
+    truc: ''            // người trực (sắc thuốc) - nhóm có dịch vụ làm theo mẻ
+  };
+  let cfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
+  const saveCfg = () => { try { chrome.storage.local.set({ [CFG_KEY]: cfg }); } catch (_) {} };
+  const loadCfg = () => new Promise(res => {
+    try {
+      chrome.storage.local.get(CFG_KEY, r => {
+        const c = r && r[CFG_KEY];
+        if (c && c.groups && c.rules) cfg = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), c);
+        // cấu hình lưu từ bản cũ: sắc thuốc chưa có "mẻ"
+        cfg.rules.forEach(r => { if (/sắc thuốc/.test(r.re) && r.me == null) r.me = 16; });
+        res(cfg);
+      });
+    } catch (_) { res(cfg); }
+  });
+  const ruleOf = ten => { const l = low(ten); return cfg.rules.find(r => { try { return new RegExp(r.re, 'i').test(l); } catch (_) { return false; } }) || null; };
+  const groupOf = id => cfg.groups.find(g => g.id === id);
+
+  // ---- Tải dữ liệu 1 ngày ----
+  // items: dịch vụ chưa chốt; done: dịch vụ đã chốt (có giờ) - cả hai kèm thông tin BN để thao tác
+  async function loadDay(iso, khoaRe, onProg) {
+    const dmy = isoToDmy(iso);
+    const [ds0, ds1] = await Promise.all([dsBenhNhan(iso, '0'), dsBenhNhan(iso, '1')]);
+    const keep = r => !khoaRe || khoaRe.test(r.TENKHOA || '');
+    const jobs = [...ds0.filter(keep).map(r => [r, 0]), ...ds1.filter(keep).map(r => [r, 1])];
+    const items = [], done = [], seen = new Set();
+    let k = 0, n = 0;
+    const worker = async () => {
+      while (k < jobs.length) {
+        const [r, da] = jobs[k++];
+        let svs = [];
+        try { svs = await dsDichVu(r, da); } catch (_) {}
+        for (const d of svs) {
+          const key = `${r.SO_PHIEU}|${d.MA_DV}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const base = { bn: r, madv: String(d.MA_DV), ten: d.TEN_DV || d.TEN_DV_HT || '', cd: relMin(d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH, dmy), cdTxt: d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH || '', mayHis: String(d.STT_MAMAY || 0) };
+          // Đã chốt = đã lưu giờ KT (cột KET_QUA của dịch vụ không phải lúc nào cũng có chữ "đã thực hiện")
+          let kq = null;
+          if (da || String(d.KET_QUA || '').trim()) { try { kq = await ketQua(r, d.MA_DV); } catch (_) {} }
+          if (kq && kq.NGAYPTTT_KT1 && kq.GIOPTTT_KT1) {
+            const bd = relMin(`${kq.NGAYPTTT_1} ${kq.GIOPTTT_1}`, dmy), kt = relMin(`${kq.NGAYPTTT_KT1} ${kq.GIOPTTT_KT1}`, dmy);
+            done.push(Object.assign(base, { p: kq.MA_BS_PTTP ? String(kq.MA_BS_PTTP) : '', may: String(kq.STT_MAMAY || d.STT_MAMAY || 0), bd, kt, kq }));
+          } else items.push(base);
+        }
+        onProg && onProg(++n, jobs.length);
+      }
+    };
+    await Promise.all(Array.from({ length: 6 }, worker));
+    const byCd = (a, b) => (a.cd ?? 0) - (b.cd ?? 0) || String(a.bn.TENBENHNHAN).localeCompare(String(b.bn.TENBENHNHAN));
+    items.sort(byCd); done.sort(byCd);
+    return { iso, dmy, items, done };
+  }
+
+  // ---- Lịch bận ----
+  class Busy {
+    constructor() { this.p = new Map(); this.m = new Map(); this.b = new Map(); this.cnt = new Map(); }
+    static add(map, k, iv) { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(iv); }
+    addJob(j, rule, mays) {
+      if (j.bd == null || j.kt == null) return;
+      const shared = rule && rule.chung;
+      if (j.p && !shared) Busy.add(this.p, j.p, [j.bd, j.kt + (rule ? rule.nghi : 0)]);
+      if (j.p) this.cnt.set(j.p, (this.cnt.get(j.p) || 0) + 1);
+      const mc = mays.find(m => m.id === j.may);
+      if (mc) Busy.add(this.m, mc.code, [j.bd, j.kt]);
+      if (!shared) Busy.add(this.b, j.bn.MABENHNHAN, [j.bd, j.kt]);
+    }
+  }
+  // Khoảng [s,e) đụng khoảng nào trong list -> trả về điểm kết thúc lớn nhất của khoảng đụng (để nhảy tới)
+  const clash = (list, s, e, gap = 0) => { let to = null; for (const [a, b] of list || []) if (s < b + gap && a - gap < e) to = Math.max(to ?? -1e9, b + gap); return to; };
+  // Máy: số khoảng đang chạy tại mọi thời điểm trong [s,e) phải < cap
+  function mayFree(list, s, e, cap) {
+    const ov = (list || []).filter(([a, b]) => s < b && a < e);
+    if (ov.length < cap) return null;
+    const pts = [s, ...ov.map(([a]) => a).filter(a => a > s)];
+    for (const t of pts) if (ov.filter(([a, b]) => a <= t && t < b).length >= cap) return Math.min(...ov.filter(([a, b]) => a <= t && t < b).map(([, b]) => b));
+    return null;
+  }
+
+  // ---- Xếp lịch ----
+  function schedule(day, picked) {
+    const mays = mayList();
+    const busy = new Busy();
+    day.done.forEach(j => busy.addJob(j, ruleOf(j.ten), mays));
+    const S = [toMin(cfg.sang[0]), toMin(cfg.sang[1])], C = [toMin(cfg.chieu[0]), toMin(cfg.chieu[1])];
+    const fitSession = (t, dur) => {
+      for (const [a, b] of [S, C]) { if (t < a) t = a; if (t + dur <= b) return t; if (t < b) t = b; }
+      return null;
+    };
+    const off = new Set(cfg.off || []);
+    // Gom theo BN (giờ chỉ định sớm nhất của BN), trong 1 BN: dịch vụ prio nhỏ trước
+    // (các dịch vụ của 1 lần chỉ định lệch nhau vài giây -> không sắp theo giờ chỉ định từng dịch vụ)
+    const bnStart = new Map();
+    picked.forEach(j => { const k = j.bn.MABENHNHAN; bnStart.set(k, Math.min(bnStart.get(k) ?? 1e9, j.cd ?? -1e9)); });
+    const order = picked.slice().sort((x, y) => bnStart.get(x.bn.MABENHNHAN) - bnStart.get(y.bn.MABENHNHAN)
+      || String(x.bn.MABENHNHAN).localeCompare(String(y.bn.MABENHNHAN))
+      || ((ruleOf(x.ten) || {}).prio ?? 9) - ((ruleOf(y.ten) || {}).prio ?? 9) || (x.cd ?? 0) - (y.cd ?? 0));
+    const out = [], batches = {};
+    for (const j of order) {
+      const r = ruleOf(j.ten);
+      const res = { j, rule: r, p: '', may: '0', bd: null, kt: null, err: '' };
+      out.push(res);
+      if (!r) { res.err = 'Chưa có quy tắc cho dịch vụ này (thêm ở ⚙ Cấu hình)'; continue; }
+      if (r.me) { (batches[r.re] = batches[r.re] || []).push(res); continue; }
+      const g = groupOf(r.group);
+      const people = (g ? g.staff : []).filter(id => !off.has(id));
+      if (!people.length) { res.err = `Nhóm "${g ? g.ten : r.group}" chưa có người làm hôm nay`; continue; }
+      const cand = mays.filter(m => (r.may || []).includes(m.type));
+      // BĐ phải SAU giờ chỉ định (HIS so cả giây) -> làm tròn xuống phút rồi cộng N (>= 1)
+      const earliest = Math.max(Math.floor((j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), toMin(r.tu || cfg.sang[0]));
+      let best = null;
+      for (const pid of people) {
+        let t = earliest, guard = 0, may = '0';
+        while (guard++ < 400) {
+          t = fitSession(t, r.dur);
+          if (t == null) break;
+          const e = t + r.dur;
+          let nx = null;
+          if (!r.chung) {
+            nx = clash(busy.p.get(pid), t, e + r.nghi);
+            const nb = clash(busy.b.get(j.bn.MABENHNHAN), t, e, +cfg.cachBN || 0);
+            if (nb != null) nx = Math.max(nx ?? -1e9, nb);
+          }
+          if (nx == null && cand.length) {
+            // ưu tiên máy quen của người này, rồi các máy cùng loại
+            const fav = (cfg.mayCuaNguoi[pid] || {});
+            const list = cand.slice().sort((a, b) => (r.may.some(tp => fav[tp] === b.id) ? 1 : 0) - (r.may.some(tp => fav[tp] === a.id) ? 1 : 0));
+            let wait = null;
+            may = '0';
+            for (const m of list) {
+              const w = mayFree(busy.m.get(m.code), t, e, m.cap);
+              if (w == null) { may = m.id; break; }
+              wait = wait == null ? w : Math.min(wait, w);
+            }
+            if (may === '0') nx = wait;
+          }
+          if (nx == null) break;
+          t = Math.max(Math.ceil(nx), t + 1);
+        }
+        if (t == null || guard >= 400) continue;
+        const score = t * 1000 + (busy.cnt.get(pid) || 0);
+        if (!best || score < best.score) best = { pid, t, may, score };
+      }
+      if (!best) { res.err = 'Hết giờ hoạt động / không còn người hoặc máy rảnh'; continue; }
+      Object.assign(res, { p: best.pid, may: best.may, bd: best.t, kt: best.t + r.dur });
+      if (r.may && r.may.length && best.may === '0') res.warn = cand.length ? '' : `Không có máy loại ${r.may.join('/')} trong DS máy HIS -> để trống`;
+      busy.addJob({ bn: j.bn, p: res.p, may: res.may, bd: res.bd, kt: res.kt }, r, mays);
+    }
+    // ---- Dịch vụ làm theo MẺ (sắc thuốc): người trực; máy rảnh thì sắc các thang đã sẵn sàng (tối đa r.me BN/mẻ) ----
+    for (const list of Object.values(batches)) {
+      const r = list[0].rule;
+      const g = groupOf(r.group);
+      const active = (g ? g.staff : []).filter(id => !off.has(id));
+      // người trực chọn bằng nút tròn (không phụ thuộc tick vắng mặt ở nhóm khác)
+      const pid = g && g.staff.includes(cfg.truc) ? cfg.truc : active[0];
+      if (!pid) { list.forEach(x => { x.err = `Chưa chọn người trực nhóm "${g ? g.ten : r.group}"`; }); continue; }
+      const cand = mays.filter(m => (r.may || []).includes(m.type));
+      const fav = (cfg.mayCuaNguoi[pid] || {});
+      const may = cand.find(m => r.may.some(tp => fav[tp] === m.id)) || cand[0] || null;
+      const ready = x => Math.max(Math.floor((x.j.cd ?? -1e9) + 1e-9) + Math.max(1, +cfg.sauChiDinh || 1), toMin(r.tu || cfg.sang[0]));
+      const pend = list.slice().sort((a, b) => ready(a) - ready(b));
+      let t = toMin(cfg.sang[0]), guard = 0;
+      while (pend.length && guard++ < 200) {
+        let t0 = fitSession(Math.max(t, ready(pend[0])), r.dur);
+        if (t0 == null) break;
+        // chỗ trống trên máy (ca sắc đã chốt trước đó cũng chiếm máy)
+        const cap = may ? may.cap : r.me;
+        const ex = may ? (busy.m.get(may.code) || []).filter(([a, b]) => t0 < b && a < t0 + r.dur) : [];
+        const room = Math.min(r.me, cap - ex.length);
+        if (room <= 0) { t = Math.ceil(Math.min(...ex.map(([, b]) => b))); continue; }
+        const mem = pend.filter(x => ready(x) <= t0).slice(0, room);
+        mem.forEach(x => {
+          Object.assign(x, { p: pid, may: may ? may.id : '0', bd: t0, kt: t0 + r.dur, warn: may ? '' : `Không có máy loại ${r.may.join('/')} -> để trống` });
+          pend.splice(pend.indexOf(x), 1);
+          busy.addJob({ bn: x.j.bn, p: pid, may: x.may, bd: t0, kt: t0 + r.dur }, r, mays);
+        });
+        t = t0 + r.dur + (r.nghi || 0);
+      }
+      pend.forEach(x => { x.err = 'Hết giờ hoạt động - không còn mẻ nào trong ngày'; });
+    }
+    return out;
+  }
+
+  // ---- Kiểm tra (dùng cho bảng xếp lịch đã sửa tay và cho các ca đã chốt) ----
+  function validate(rows, day) {
+    const mays = mayList();
+    const all = [...day.done.map(j => ({ j, p: j.p, may: j.may, bd: j.bd, kt: j.kt, rule: ruleOf(j.ten), old: true })), ...rows.filter(x => x.bd != null)];
+    const issues = new Map(); // row -> [msg]
+    const add = (x, m) => { if (!issues.has(x)) issues.set(x, []); issues.get(x).push(m); };
+    for (const x of all) {
+      const r = x.rule;
+      if (x.bd == null || x.kt == null) { add(x, 'thiếu giờ BĐ/KT'); continue; }
+      if (x.j.cd != null && x.bd <= x.j.cd) add(x, 'BĐ không sau giờ chỉ định');
+      if (x.kt <= x.bd) add(x, 'KT phải sau BĐ');
+      if (r && x.kt - x.bd < r.dur) add(x, `chỉ ${x.kt - x.bd}p < ${r.dur}p`);
+      if (r && r.may && r.may.length && (!x.may || x.may === '0') && mays.some(m => r.may.includes(m.type))) add(x, 'thiếu mã máy');
+      if (!x.p) add(x, 'chưa có người làm');
+    }
+    for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) {
+      const a = all[i], b = all[k];
+      if (a.bd == null || b.bd == null || !(a.bd < b.kt && b.bd < a.kt)) continue;
+      const sh = (a.rule && a.rule.chung) || (b.rule && b.rule.chung);
+      if (a.p && a.p === b.p && !sh) { add(a, `${shortName(a.p)} trùng giờ với ${b.j.bn.TENBENHNHAN}`); add(b, `${shortName(b.p)} trùng giờ với ${a.j.bn.TENBENHNHAN}`); }
+      if (!sh && a.j.bn.MABENHNHAN === b.j.bn.MABENHNHAN) { add(a, `BN trùng giờ với ${b.j.ten}`); add(b, `BN trùng giờ với ${a.j.ten}`); }
+      const ma = mays.find(m => m.id === a.may), mb = mays.find(m => m.id === b.may);
+      if (ma && mb && ma.code === mb.code && ma.cap <= 1) { add(a, `máy ${ma.ten} trùng giờ`); add(b, `máy ${mb.ten} trùng giờ`); }
+    }
+    return issues;
+  }
+
+  // ---- Học từ lịch sử: ai làm nhóm dịch vụ nào, dùng máy nào ----
+  async function learn(khoaRe, log) {
+    const mays = mayList();
+    const cnt = {}, mc = {};
+    let days = 0;
+    for (let back = 1; back <= 10 && days < 3; back++) {
+      if (stop) throw new Error('Đã dừng');
+      const d = new Date(); d.setDate(d.getDate() - back);
+      const iso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const day = await loadDay(iso, khoaRe, (a, b) => log(`  ${isoToDmy(iso)}: ${a}/${b} BN`, true));
+      if (day.done.length < 10) continue;
+      days++;
+      log(`  ${isoToDmy(iso)}: ${day.done.length} ca đã chốt`);
+      for (const j of day.done) {
+        const r = ruleOf(j.ten);
+        if (!r || !j.p) continue;
+        const k = `${r.group}|${j.p}`;
+        cnt[k] = (cnt[k] || 0) + 1;
+        const m = mays.find(x => x.id === j.may);
+        if (m) { const mk = `${j.p}|${m.type}`; (mc[mk] = mc[mk] || {})[m.id] = (mc[mk][m.id] || 0) + 1; }
+      }
+    }
+    if (!days) throw new Error('Không tìm thấy ngày nào có dữ liệu đã chốt trong 10 ngày qua');
+    for (const g of cfg.groups) {
+      const add = Object.keys(cnt).filter(k => k.startsWith(g.id + '|') && cnt[k] >= 2).map(k => k.split('|')[1]);
+      g.staff = Array.from(new Set([...g.staff, ...add]));
+    }
+    for (const [k, v] of Object.entries(mc)) {
+      const [pid, type] = k.split('|');
+      const top = Object.entries(v).sort((a, b) => b[1] - a[1])[0][0];
+      (cfg.mayCuaNguoi[pid] = cfg.mayCuaNguoi[pid] || {})[type] = top;
+    }
+    saveCfg();
+    return days;
+  }
+
+  // ---- Hộp thông báo HIS ----
+  function popup() {
+    const c = $id('popup_container');
+    if (!shown(c)) return null;
+    return { text: ($id('popup_message')?.textContent || c.textContent || '').replace(/\s+/g, ' ').trim(), ok: $id('popup_ok'), cancel: $id('popup_cancel') };
+  }
+  async function closePopup() {
+    const p = popup();
+    if (!p) return '';
+    (p.ok || p.cancel)?.click();
+    await waitFor(() => !popup(), 3000, 100);
+    return p.text;
+  }
+  // Đợi các thông báo sau khi bấm; trả về danh sách text (dừng khi gặp text khớp okRe hoặc hết giờ)
+  async function collectPopups(okRe, timeout) {
+    const msgs = [];
+    const t0 = Date.now();
+    while (Date.now() - t0 < timeout) {
+      const p = popup();
+      if (p) { msgs.push(p.text); await closePopup(); if (okRe.test(p.text)) break; continue; }
+      await sleep(150);
+    }
+    return msgs;
+  }
+
+  // ---- Thao tác trên trang ----
+  const cell = (tr, grid, col) => (tr.querySelector(`td[aria-describedby="${grid}_${col}"]`)?.textContent || '').trim();
+  const gridRows = grid => Array.from(document.querySelectorAll(`#${grid} tr.jqgrow`));
+  const clickRow = tr => { const td = tr.querySelector('td:not([aria-describedby$="_cb"])') || tr.cells[0]; td.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); td.click(); };
+  const setVal = (id, v) => { const e = $id(id); if (!e) return; e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
+  const gridLoading = grid => shown($id(`load_${grid}`));
+
+  async function ensureList(dmy) {
+    if (($id('ngaythuchien')?.value || '') !== dmy || $id('daxetnghiem')?.checked) {
+      setVal('ngaythuchien', dmy);
+      if ($id('daxetnghiem')?.checked) $id('daxetnghiem').click();
+      await sleep(300);
+      $id('lammoi')?.click();
+      await sleep(600);
+      await waitFor(() => !gridLoading('list_benhnhan'), 15000);
+    }
+  }
+  async function openBn(j, dmy) {
+    const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === j.bn.SO_PHIEU);
+    await ensureList(dmy);
+    let tr = find();
+    if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), 15000); tr = find(); }
+    if (!tr) throw new Error('Không thấy BN trong DS "chưa thực hiện" của ngày (đã chốt rồi?)');
+    // luôn chọn lại BN (sau khi Lưu HIS tải lại DS, lưới dịch vụ có thể đã cũ)
+    setVal('sophieu', '');
+    clickRow(tr);
+    if (!await waitFor(() => ($id('sophieu')?.value || '') === j.bn.SO_PHIEU, 8000)) throw new Error('Không chọn được BN');
+    await sleep(400);
+    await waitFor(() => !gridLoading('list_xn_bhyt'), 10000);
+    const sv = await waitFor(() => gridRows('list_xn_bhyt').find(t => cell(t, 'list_xn_bhyt', 'MA_DV') === j.madv), 8000);
+    if (!sv) throw new Error('Không thấy dịch vụ trong lưới');
+    return sv;
+  }
+
+  async function chotOne(x, dmy, log) {
+    const j = x.j;
+    let sv = await openBn(j, dmy);
+    clickRow(sv);
+    if (!await waitFor(() => ($id('madv')?.value || '') === j.madv, 5000)) throw new Error('Không chọn được dịch vụ');
+    // 1. Máy
+    if (x.may && x.may !== '0' && cell(sv, 'list_xn_bhyt', 'STT_MAMAY') !== x.may) {
+      setVal('sttMayTTPT', x.may);
+      $id('luuMayTTPT').click();
+      const m = await collectPopups(/thành công/i, 6000);
+      if (!m.some(t => /thành công/i.test(t))) throw new Error(`Lưu máy: ${m.join(' | ') || 'không thấy phản hồi'}`);
+      sv = await openBn(j, dmy);
+    }
+    // 2. Kết quả
+    const dlg = $id('dialog_capnhatketquattpt');
+    sv.querySelector('td:not([aria-describedby$="_cb"])').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    if (!await waitFor(() => shown(dlg) && ($id('ngaychidinh_ct')?.value || ''), 8000)) throw new Error('Không mở được hộp kết quả');
+    await waitFor(() => ($id('phuongphappttt')?.value || '').trim(), 3000);
+    await sleep(500);
+    const nth = ($id('nguoithuchien')?.value || '').trim();
+    if (nth && nth !== '0') { $id('bt_ttpt_dong')?.click(); throw new Error('Dịch vụ đã có kết quả của người khác'); }
+    setVal('ngaypttt', dmy); setVal('giopttt', `${hm(x.bd)}:00`);
+    setVal('thoigiankt', dmy); setVal('giokt', `${hm(x.kt)}:00`);
+    setVal('ma_bacsipttt', x.p); setVal('bacsipttt', staffName(x.p));
+    await sleep(200);
+    $id('luu_tt').click();
+    const msgs = await collectPopups(/cập nhật thành công/i, 10000);
+    await sleep(300);
+    if (shown(dlg)) $id('bt_ttpt_dong')?.click();
+    await waitFor(() => !shown(dlg), 3000);
+    if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
+    // 3. Đọc lại để chắc chắn
+    const kq = await ketQua(j.bn, j.madv).catch(() => null);
+    const okT = kq && kq.GIOPTTT_1 && kq.GIOPTTT_1.slice(0, 5) === hm(x.bd) && kq.GIOPTTT_KT1 && kq.GIOPTTT_KT1.slice(0, 5) === hm(x.kt);
+    if (!okT) log(`  ⚠ Đọc lại chưa thấy đúng giờ (${kq ? `${kq.GIOPTTT_1}-${kq.GIOPTTT_KT1}` : 'không đọc được'}) - kiểm tra tay`);
+    return msgs.filter(t => !/cập nhật thành công/i.test(t));
+  }
+
+  // ---- Giao diện ----
+  function buildUi() {
+    if ($id('bhyt-ttpt-launch')) return;
+    const launch = document.createElement('button');
+    launch.id = 'bhyt-ttpt-launch'; launch.type = 'button';
+    launch.textContent = '⏱ Chốt thủ thuật';
+    launch.title = 'Xếp giờ BĐ/KT, người làm, máy cho các dịch vụ thủ thuật chưa chốt rồi chốt hàng loạt';
+    document.body.appendChild(launch);
+
+    const panel = document.createElement('div');
+    panel.id = 'bhyt-ttpt-panel';
+    panel.innerHTML = `
+      <div class="ct-head"><b>Chốt thủ thuật hàng loạt</b><span class="ct-x" title="Đóng">✕</span></div>
+      <div class="ct-opt">Ngày <input type="date" class="ct-day"> Khoa <select class="ct-khoa"><option value="">(tất cả)</option></select>
+        <button type="button" class="ct-load">Tải DS</button> <button type="button" class="ct-cfgbtn" title="Nhóm người làm, số phút, máy">⚙ Cấu hình</button>
+        <div class="ct-staff"></div></div>
+      <div class="ct-cfg"></div>
+      <div class="ct-bar"><label><input type="checkbox" class="ct-all"> Chọn tất cả</label> <input class="ct-find" placeholder="Lọc tên BN / dịch vụ"><span class="ct-count"></span></div>
+      <div class="ct-list"></div>
+      <div class="ct-actions">
+        <button type="button" class="ct-plan" title="Xếp giờ/người/máy cho các dịch vụ đã chọn - CHƯA lưu">Xếp lịch</button>
+        <button type="button" class="ct-go">Chốt</button>
+        <button type="button" class="ct-stop" disabled>Dừng</button>
+        <button type="button" class="ct-check" title="Soát các ca ĐÃ chốt trong ngày: trùng người/máy/BN, thiếu máy, thiếu phút">Kiểm tra ngày</button>
+      </div>
+      <div class="ct-status"></div>
+      <div class="ct-log"></div>`;
+    document.body.appendChild(panel);
+    const $ = s => panel.querySelector(s);
+    const now = new Date();
+    $('.ct-day').value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+    let day = null, plan = [];
+    const log = (m, tmp) => {
+      const box = $('.ct-log');
+      if (tmp) { let t = box.querySelector('.tmp'); if (!t) { t = document.createElement('div'); t.className = 'tmp'; box.appendChild(t); } t.textContent = m; }
+      else { box.querySelector('.tmp')?.remove(); const d = document.createElement('div'); d.textContent = m; box.appendChild(d); }
+      box.scrollTop = 1e9;
+    };
+    const status = m => { $('.ct-status').textContent = m; };
+    let armed = 0;
+    const disarm = () => { if (!armed) return; armed = 0; $('.ct-go').textContent = 'Chốt'; $('.ct-go').classList.remove('armed'); status(''); };
+    const busyUi = on => { ['.ct-go', '.ct-plan', '.ct-load', '.ct-check'].forEach(s => { $(s).disabled = on; }); $('.ct-stop').disabled = !on; };
+
+    // Người làm hôm nay (tick/bỏ tick)
+    const renderStaff = () => {
+      const off = new Set(cfg.off || []);
+      const isMe = g => cfg.rules.some(r => r.me && r.group === g.id);
+      $('.ct-staff').innerHTML = cfg.groups.map(g => {
+        const me = isMe(g);
+        const truc = g.staff.includes(cfg.truc) ? cfg.truc : g.staff[0];
+        return `<div><i>${esc(g.ten)}${me ? ' (người trực)' : ''}:</i> ${g.staff.length ? g.staff.map(id => me
+          ? `<label title="${esc(staffName(id))}"><input type="radio" name="ct-truc" data-truc="${esc(id)}"${id === truc ? ' checked' : ''}>${esc(shortName(id))}</label>`
+          : `<label title="${esc(staffName(id))}"><input type="checkbox" data-p="${esc(id)}"${off.has(id) ? '' : ' checked'}>${esc(shortName(id))}</label>`).join(' ')
+          : '<span class="ct-muted">(chưa có - bấm ⚙ Cấu hình)</span>'}</div>`;
+      }).join('');
+    };
+    $('.ct-staff').addEventListener('change', e => {
+      if (e.target.dataset.truc) { cfg.truc = e.target.dataset.truc; saveCfg(); disarm(); return; }
+      const id = e.target.dataset.p; if (!id) return;
+      const off = new Set(cfg.off || []);
+      if (e.target.checked) off.delete(id); else off.add(id);
+      cfg.off = [...off]; saveCfg();
+      panel.querySelectorAll(`.ct-staff input[data-p="${CSS.escape(id)}"]`).forEach(c => { c.checked = e.target.checked; });
+      disarm();
+    });
+
+    // Cấu hình
+    const renderCfg = () => {
+      const box = $('.ct-cfg');
+      const st = staffCache || [];
+      const mays = mayList();
+      const opts = st.map(s => `<option value="${esc(s.id)}">${esc(s.ten)}</option>`).join('');
+      box.innerHTML = `
+        <div>BĐ sớm nhất = giờ chỉ định + <input type="number" class="cf-sau" min="1" max="120" value="${esc(cfg.sauChiDinh)}"> phút ·
+          2 DV cùng BN cách <input type="number" class="cf-bn" min="0" max="30" value="${esc(cfg.cachBN)}"> phút ·
+          Sáng <input class="cf-t" data-k="sang0" value="${esc(cfg.sang[0])}">-<input class="cf-t" data-k="sang1" value="${esc(cfg.sang[1])}">
+          Chiều <input class="cf-t" data-k="chieu0" value="${esc(cfg.chieu[0])}">-<input class="cf-t" data-k="chieu1" value="${esc(cfg.chieu[1])}"></div>
+        ${cfg.groups.map(g => `<div class="cf-g"><b>${esc(g.ten)}</b> ${g.staff.map(id => {
+          const fav = cfg.mayCuaNguoi[id] || {};
+          const mt = Object.entries(fav).map(([t, m]) => (mays.find(x => x.id === m) || {}).ten || m).join(', ');
+          return `<span class="cf-p" title="${esc(staffName(id))}${mt ? ' - máy quen: ' + esc(mt) : ''}">${esc(shortName(id))}${mt ? ' 🔌' : ''} <a data-g="${g.id}" data-rm="${esc(id)}">✕</a></span>`;
+        }).join(' ')}
+          <select data-add="${g.id}"><option value="">+ thêm người</option>${opts}</select></div>`).join('')}
+        <table class="cf-rules"><tr><th>Dịch vụ (tên chứa)</th><th>Phút</th><th>Nghỉ</th><th>Nhóm</th><th>Từ giờ</th></tr>
+        ${cfg.rules.map((r, i) => `<tr><td title="Loại máy: ${esc((r.may || []).join(', ') || 'không cần')}${r.chung ? ' · 1 người làm nhiều BN cùng lúc' : ''}">${esc(r.re)}</td>
+          <td><input type="number" data-r="${i}" data-f="dur" value="${r.dur}"></td><td><input type="number" data-r="${i}" data-f="nghi" value="${r.nghi}"></td>
+          <td><select data-r="${i}" data-f="group">${cfg.groups.map(g => `<option value="${g.id}"${g.id === r.group ? ' selected' : ''}>${esc(g.ten)}</option>`).join('')}</select></td>
+          <td><input data-r="${i}" data-f="tu" value="${esc(r.tu || '')}" placeholder="${esc(cfg.sang[0])}"></td></tr>`).join('')}</table>
+        <div class="cf-btns"><button type="button" class="cf-learn" title="Đọc các ca đã chốt 3 ngày gần nhất: ai làm nhóm nào, dùng máy nào">📚 Học từ lịch sử</button>
+          <button type="button" class="cf-json">Nâng cao (JSON)</button> <button type="button" class="cf-reset">Mặc định</button></div>
+        <textarea class="cf-jtxt" style="display:none"></textarea>`;
+    };
+    $('.ct-cfgbtn').addEventListener('click', async () => {
+      const box = $('.ct-cfg');
+      if (box.style.display === 'block') { box.style.display = 'none'; return; }
+      await staffList().catch(() => {});
+      renderCfg(); box.style.display = 'block';
+    });
+    $('.ct-cfg').addEventListener('change', e => {
+      const t = e.target;
+      if (t.classList.contains('cf-sau')) cfg.sauChiDinh = Math.max(1, +t.value || 8);
+      else if (t.classList.contains('cf-bn')) cfg.cachBN = Math.max(0, +t.value || 0);
+      else if (t.classList.contains('cf-t')) {
+        if (toMin(t.value) == null) { t.value = ''; return; }
+        const k = t.dataset.k; (k.startsWith('sang') ? cfg.sang : cfg.chieu)[+k.slice(-1)] = t.value.trim();
+      } else if (t.dataset.add) {
+        const g = groupOf(t.dataset.add);
+        if (t.value && g && !g.staff.includes(t.value)) g.staff.push(t.value);
+        renderCfg();
+      } else if (t.dataset.r != null) {
+        const r = cfg.rules[+t.dataset.r]; const f = t.dataset.f;
+        r[f] = f === 'dur' || f === 'nghi' ? Math.max(0, +t.value || 0) : f === 'tu' ? (toMin(t.value) == null ? undefined : t.value.trim()) : t.value;
+      } else if (t.classList.contains('cf-jtxt')) {
+        try { const c = JSON.parse(t.value); if (!c.groups || !c.rules) throw new Error('thiếu groups/rules'); cfg = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), c); renderCfg(); status('Đã áp dụng cấu hình JSON'); }
+        catch (err) { status('JSON lỗi: ' + err.message); return; }
+      }
+      saveCfg(); renderStaff(); disarm();
+    });
+    $('.ct-cfg').addEventListener('click', async e => {
+      const t = e.target;
+      if (t.dataset.rm) { const g = groupOf(t.dataset.g); if (g) g.staff = g.staff.filter(x => x !== t.dataset.rm); saveCfg(); renderCfg(); renderStaff(); }
+      else if (t.classList.contains('cf-json')) { const a = $('.cf-jtxt'); a.style.display = a.style.display === 'none' ? 'block' : 'none'; a.value = JSON.stringify(cfg, null, 1); }
+      else if (t.classList.contains('cf-reset')) {
+        if (!t.dataset.armed) { t.dataset.armed = '1'; t.textContent = 'Bấm lại để về mặc định'; setTimeout(() => { delete t.dataset.armed; t.textContent = 'Mặc định'; }, 5000); return; }
+        cfg = JSON.parse(JSON.stringify(DEFAULT_CFG)); saveCfg(); renderCfg(); renderStaff();
+      } else if (t.classList.contains('cf-learn')) {
+        if (running) return;
+        running = true; stop = false; busyUi(true); t.disabled = true;
+        try { log('📚 Học từ các ca đã chốt...'); const n = await learn(null, log); log(`✅ Đã học từ ${n} ngày. Kiểm tra lại nhóm người làm bên dưới.`); renderCfg(); renderStaff(); }
+        catch (err) { log('❌ ' + err.message); } finally { running = false; busyUi(false); t.disabled = false; }
+      }
+    });
+
+    // Danh sách dịch vụ
+    const fmtRow = (x, i) => {
+      const j = x.j || x;
+      const r = x.rule || ruleOf(j.ten);
+      const mays = mayList();
+      const ppl = r ? (groupOf(r.group)?.staff || []) : [];
+      const pOpts = [...new Set([...ppl, ...(x.p && !ppl.includes(x.p) ? [x.p] : [])])].map(id => `<option value="${esc(id)}"${id === x.p ? ' selected' : ''}>${esc(shortName(id))}</option>`).join('');
+      const mOpts = `<option value="0">-</option>` + mays.filter(m => !r || !(r.may || []).length || r.may.includes(m.type) || m.id === x.may)
+        .map(m => `<option value="${m.id}"${m.id === x.may ? ' selected' : ''}>${esc(m.ten)}</option>`).join('');
+      const planned = x.bd != null || x.err;
+      return `<tr data-i="${i}"><td><input type="checkbox" class="ct-ck"${x.ck ? ' checked' : ''}></td>
+        <td class="ct-bn" title="${esc(j.bn.MABENHNHAN)} · ${esc(j.bn.TENKHOA)}">${esc(j.bn.TENBENHNHAN)}</td>
+        <td title="${esc(r ? `${r.dur} phút` : 'chưa có quy tắc')}">${esc(j.ten)}</td><td class="ct-cd">${esc(String(j.cdTxt).slice(11, 16))}</td>
+        ${planned ? `<td><select class="ct-p">${pOpts || '<option value="">?</option>'}</select></td><td><select class="ct-m">${mOpts}</select></td>
+        <td><input class="ct-bd" value="${x.bd != null ? hm(x.bd) : ''}"> ${x.kt != null ? hm(x.kt) : ''}</td>` : '<td colspan="3"></td>'}
+        </tr><tr class="ct-msg" data-m="${i}"><td></td><td colspan="6"></td></tr>`;
+    };
+    const inKhoa = x => { const k = $('.ct-khoa').value; return !k || x.j.bn.TENKHOA === k; };
+    const filtered = () => { const q = low($('.ct-find').value.trim()); return plan.map((x, i) => [x, i]).filter(([x]) => inKhoa(x) && (!q || low(x.j.bn.TENBENHNHAN + ' ' + x.j.ten).includes(q))); };
+    const renderList = () => {
+      if (!day) { $('.ct-list').innerHTML = '<div class="ct-muted">Chọn ngày rồi bấm "Tải DS".</div>'; return; }
+      const rows = filtered();
+      $('.ct-list').innerHTML = rows.length ? `<table class="ct-tb"><tr><th></th><th>Bệnh nhân</th><th>Dịch vụ</th><th>Chỉ định</th><th>Người làm</th><th>Máy</th><th>BĐ - KT</th></tr>${rows.map(([x, i]) => fmtRow(x, i)).join('')}</table>`
+        : '<div class="ct-muted">Không có dịch vụ chưa chốt.</div>';
+      showIssues(); count();
+    };
+    const showIssues = () => {
+      if (!day) return;
+      const iss = validate(plan.filter(x => x.ck && x.bd != null), day);
+      panel.querySelectorAll('.ct-msg').forEach(tr => {
+        const x = plan[+tr.dataset.m]; const m = [x.err, x.warn, ...(iss.get(x) || [])].filter(Boolean);
+        tr.cells[1].textContent = m.join(' · ');
+        tr.style.display = m.length ? '' : 'none';
+        tr.previousElementSibling.classList.toggle('bad', !!(x.err || iss.get(x)));
+      });
+      return iss;
+    };
+    const count = () => { const c = plan.filter(x => x.ck).length; $('.ct-count').textContent = day ? `${c}/${plan.length} dịch vụ chưa chốt · ${day.done.length} đã chốt` : ''; };
+    $('.ct-find').addEventListener('input', renderList);
+    $('.ct-all').addEventListener('change', e => { const vis = new Set(filtered().map(([, i]) => i)); plan.forEach((x, i) => { if (vis.has(i)) x.ck = e.target.checked; }); renderList(); disarm(); });
+    $('.ct-list').addEventListener('change', e => {
+      const tr = e.target.closest('tr[data-i]'); if (!tr) return;
+      const x = plan[+tr.dataset.i];
+      if (e.target.classList.contains('ct-ck')) x.ck = e.target.checked;
+      else if (e.target.classList.contains('ct-p')) x.p = e.target.value;
+      else if (e.target.classList.contains('ct-m')) x.may = e.target.value;
+      else if (e.target.classList.contains('ct-bd')) {
+        const m = toMin(e.target.value);
+        if (m == null) { e.target.value = x.bd != null ? hm(x.bd) : ''; return; }
+        x.bd = m; x.kt = m + (x.rule ? x.rule.dur : 15); x.err = '';
+        e.target.nextSibling.textContent = ' ' + hm(x.kt);
+      }
+      showIssues(); count(); disarm();
+    });
+
+    const load = async () => {
+      if (running) return;
+      running = true; stop = false; busyUi(true); disarm();
+      $('.ct-log').innerHTML = '';
+      try {
+        await staffList().catch(() => {});
+        const iso = $('.ct-day').value;
+        if (!iso) throw new Error('Chọn ngày');
+        status('Đang tải...');
+        // tải cả viện: người/máy dùng chung giữa các khoa -> lịch bận phải tính đủ; khoa chỉ để lọc hiển thị
+        day = await loadDay(iso, null, (a, b) => status(`Đang tải ${a}/${b} BN...`));
+        plan = day.items.map(j => ({ j, rule: ruleOf(j.ten), p: '', may: j.mayHis, bd: null, kt: null, ck: false }));
+        const kh = new Set([...day.items, ...day.done].map(j => j.bn.TENKHOA).filter(Boolean));
+        const cur = $('.ct-khoa').value || khoaSaved || ([...kh].find(k => /y học cổ truyền/i.test(k)) || '');
+        $('.ct-khoa').innerHTML = '<option value="">(tất cả)</option>' + [...kh].sort().map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(k)}</option>`).join('');
+        log(`Ngày ${day.dmy}: ${day.items.length} dịch vụ chưa chốt, ${day.done.length} đã chốt (cả viện).`);
+        renderList(); status('');
+      } catch (e) { status('❌ ' + e.message); } finally { running = false; busyUi(false); }
+    };
+    $('.ct-load').addEventListener('click', load);
+    $('.ct-day').addEventListener('change', () => { day = null; plan = []; renderList(); disarm(); });
+    let khoaSaved = '';
+    try { chrome.storage.local.get('chotTtptKhoa', r => { khoaSaved = (r && r.chotTtptKhoa) || ''; }); } catch (_) {}
+    $('.ct-khoa').addEventListener('change', () => {
+      khoaSaved = $('.ct-khoa').value;
+      try { chrome.storage.local.set({ chotTtptKhoa: khoaSaved }); } catch (_) {}
+      plan.forEach(x => { if (!inKhoa(x)) x.ck = false; });
+      renderList(); disarm();
+    });
+
+    $('.ct-plan').addEventListener('click', () => {
+      if (!day) { status('Bấm "Tải DS" trước.'); return; }
+      const picked = plan.filter(x => x.ck);
+      if (!picked.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
+      const res = schedule(day, picked.map(x => x.j));
+      for (const r of res) { const x = plan.find(y => y.j === r.j); Object.assign(x, { p: r.p, may: r.may !== '0' ? r.may : x.may, bd: r.bd, kt: r.kt, err: r.err, warn: r.warn || '' }); }
+      renderList(); disarm();
+      const bad = res.filter(r => r.err).length;
+      status(`Đã xếp ${res.length - bad}/${res.length} dịch vụ${bad ? ` · ${bad} không xếp được (dòng đỏ)` : ''}. Xem lại, sửa nếu cần rồi bấm "Chốt".`);
+    });
+
+    $('.ct-check').addEventListener('click', async () => {
+      if (!day) await load();
+      if (!day) return;
+      $('.ct-log').innerHTML = '';
+      const k = $('.ct-khoa').value;
+      const iss = new Map([...validate([], day)].filter(([x]) => !k || x.j.bn.TENKHOA === k));
+      log(`Kiểm tra ${day.done.filter(j => !k || j.bn.TENKHOA === k).length} ca đã chốt ngày ${day.dmy}${k ? ' - ' + k : ''}:`);
+      if (!iss.size) { log('✅ Không thấy lỗi trùng người/máy/BN, thiếu máy, thiếu phút.'); return; }
+      for (const [x, m] of iss) log(`❌ ${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${x.bd != null ? hm(x.bd) : '?'}-${x.kt != null ? hm(x.kt) : '?'} · ${shortName(x.p)}: ${[...new Set(m)].join('; ')}`);
+      log(`—— ${iss.size} ca có vấn đề`);
+    });
+
+    $('.ct-stop').addEventListener('click', () => { stop = true; status('Đang dừng sau dịch vụ hiện tại...'); });
+
+    $('.ct-go').addEventListener('click', async () => {
+      if (running || !day) { if (!day) status('Bấm "Tải DS" trước.'); return; }
+      const list = plan.filter(x => x.ck);
+      if (!list.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
+      if (list.some(x => x.bd == null)) { status('Có dịch vụ chưa xếp giờ - bấm "Xếp lịch" trước.'); return; }
+      const iss = showIssues();
+      const bad = list.filter(x => x.err || iss.get(x) || !x.p);
+      if (bad.length) { status(`Còn ${bad.length} dịch vụ lỗi (dòng đỏ) - sửa hoặc bỏ tick rồi chốt lại.`); return; }
+      if (!armed || Date.now() - armed > 10000) {
+        armed = Date.now();
+        $('.ct-go').textContent = `Bấm lần nữa: chốt ${list.length} dịch vụ`;
+        $('.ct-go').classList.add('armed');
+        status(`Chốt ${list.length} dịch vụ ngày ${day.dmy}: mỗi dịch vụ chọn BN -> Lưu máy -> mở kết quả -> điền giờ BĐ/KT + Bác sĩ TTPT -> Lưu.\nBấm lại nút trong 10 giây để bắt đầu.`);
+        return;
+      }
+      disarm();
+      running = true; stop = false; busyUi(true); $('.ct-log').innerHTML = '';
+      const sum = { ok: 0, err: 0 };
+      try {
+        for (let i = 0; i < list.length; i++) {
+          if (stop) { log('⛔ Đã dừng.'); break; }
+          const x = list[i];
+          status(`Đang chốt ${i + 1}/${list.length}: ${x.j.bn.TENBENHNHAN}`);
+          log(`${i + 1}. ${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${hm(x.bd)}-${hm(x.kt)} · ${shortName(x.p)}${x.may !== '0' ? ' · ' + ((mayList().find(m => m.id === x.may) || {}).ten || x.may) : ''}`);
+          try {
+            const extra = await chotOne(x, day.dmy, log);
+            extra.forEach(t => log('  ℹ ' + t));
+            log('  ✅ Đã chốt');
+            sum.ok++;
+            x.ck = false; x.doneNow = true;
+            day.done.push(Object.assign({}, x.j, { p: x.p, may: x.may, bd: x.bd, kt: x.kt }));
+          } catch (e) {
+            sum.err++; log('  ❌ ' + e.message);
+            await closePopup().catch(() => {});
+            if (shown($id('dialog_capnhatketquattpt'))) $id('bt_ttpt_dong')?.click();
+            if (e.message === 'Đã dừng') break;
+          }
+        }
+        log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
+        plan = plan.filter(x => !x.doneNow);
+        renderList();
+      } finally { running = false; busyUi(false); status(''); }
+    });
+
+    $('.ct-x').addEventListener('click', () => { panel.style.display = 'none'; });
+    launch.addEventListener('click', async () => {
+      const open = panel.style.display === 'flex';
+      panel.style.display = open ? 'none' : 'flex';
+      if (!open) {
+        await loadCfg(); await staffList().catch(() => {}); renderStaff(); renderList();
+        if (!cfg.groups.some(g => g.staff.length)) status('Lần đầu dùng: bấm ⚙ Cấu hình -> 📚 Học từ lịch sử để tự lấy nhóm người làm và máy quen dùng.');
+      }
+    });
+  }
+
+  const style = document.createElement('style');
+  style.textContent = `
+    #bhyt-ttpt-launch { position: fixed; left: 12px; bottom: 12px; z-index: 2147483000; padding: 6px 12px; font: bold 12px Arial;
+      color: #fff; background: #00695c; border: 1px solid #004d40; border-radius: 4px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+    #bhyt-ttpt-panel { display: none; flex-direction: column; position: fixed; left: 12px; bottom: 48px; z-index: 2147483000;
+      width: 860px; max-width: calc(100vw - 24px); max-height: calc(100vh - 60px); box-sizing: border-box; background: #fff;
+      border: 1px solid #00695c; border-radius: 6px; font: 12px Arial; color: #222; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+    #bhyt-ttpt-panel > * { flex-shrink: 0; }
+    #bhyt-ttpt-panel .ct-head { display: flex; justify-content: space-between; padding: 6px 10px; background: #00695c; color: #fff; border-radius: 5px 5px 0 0; }
+    #bhyt-ttpt-panel .ct-x { cursor: pointer; }
+    #bhyt-ttpt-panel .ct-opt { padding: 6px 10px; line-height: 1.9; border-bottom: 1px solid #ddd; }
+    #bhyt-ttpt-panel .ct-khoa { max-width: 260px; font: 12px Arial; }
+    #bhyt-ttpt-panel .ct-staff i { color: #00695c; font-style: normal; font-weight: bold; }
+    #bhyt-ttpt-panel .ct-staff label { margin-right: 6px; white-space: nowrap; }
+    #bhyt-ttpt-panel .ct-muted { color: #999; padding: 4px 0; }
+    #bhyt-ttpt-panel .ct-cfg { display: none; overflow: auto; max-height: 40vh; padding: 6px 10px; background: #f3faf9; border-bottom: 1px solid #ddd; line-height: 1.9; }
+    #bhyt-ttpt-panel .ct-cfg input[type=number] { width: 44px; }
+    #bhyt-ttpt-panel .ct-cfg .cf-t { width: 42px; }
+    #bhyt-ttpt-panel .cf-g { margin: 2px 0; }
+    #bhyt-ttpt-panel .cf-p { display: inline-block; padding: 0 4px; margin: 1px; background: #e0f2f1; border-radius: 3px; }
+    #bhyt-ttpt-panel .cf-p a { cursor: pointer; color: #c62828; }
+    #bhyt-ttpt-panel .cf-g select { max-width: 170px; font: 12px Arial; }
+    #bhyt-ttpt-panel .cf-rules { border-collapse: collapse; margin: 4px 0; }
+    #bhyt-ttpt-panel .cf-rules td, #bhyt-ttpt-panel .cf-rules th { border: 1px solid #cfe3e0; padding: 1px 4px; }
+    #bhyt-ttpt-panel .cf-rules input:not([type=number]) { width: 44px; }
+    #bhyt-ttpt-panel .cf-jtxt { width: 100%; height: 160px; font: 11px Consolas, monospace; }
+    #bhyt-ttpt-panel .ct-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #eef7f6; }
+    #bhyt-ttpt-panel .ct-find { width: 180px; font: 12px Arial; }
+    #bhyt-ttpt-panel .ct-count { flex: 1; color: #555; text-align: right; }
+    #bhyt-ttpt-panel .ct-list { flex-shrink: 1; overflow: auto; max-height: 42vh; min-height: 80px; padding: 4px 10px; border-bottom: 1px solid #ddd; }
+    #bhyt-ttpt-panel .ct-tb { border-collapse: collapse; width: 100%; }
+    #bhyt-ttpt-panel .ct-tb th { position: sticky; top: 0; background: #fff; text-align: left; border-bottom: 1px solid #ccc; }
+    #bhyt-ttpt-panel .ct-tb td { padding: 1px 3px; border-bottom: 1px solid #f0f0f0; white-space: nowrap; }
+    #bhyt-ttpt-panel .ct-tb td.ct-bn { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+    #bhyt-ttpt-panel .ct-tb tr.bad td { background: #ffebee; }
+    #bhyt-ttpt-panel .ct-tb tr.ct-msg td { color: #c62828; font-size: 11px; white-space: normal; border-bottom: 1px solid #eee; }
+    #bhyt-ttpt-panel .ct-tb select { font: 12px Arial; max-width: 130px; }
+    #bhyt-ttpt-panel .ct-bd { width: 42px; font: 12px Arial; }
+    #bhyt-ttpt-panel .ct-actions { display: flex; gap: 6px; padding: 6px 10px; }
+    #bhyt-ttpt-panel button { padding: 3px 8px; font: bold 12px Arial; cursor: pointer; border-radius: 3px; border: 1px solid #999; background: #f5f5f5; }
+    #bhyt-ttpt-panel .ct-go { background: #00695c; color: #fff; border-color: #004d40; }
+    #bhyt-ttpt-panel .ct-go.armed { background: #e65100; border-color: #bf360c; }
+    #bhyt-ttpt-panel .ct-stop { background: #c62828; color: #fff; border-color: #8e0000; }
+    #bhyt-ttpt-panel .ct-check { margin-left: auto; }
+    #bhyt-ttpt-panel button:disabled { opacity: .5; cursor: default; }
+    #bhyt-ttpt-panel .ct-status { white-space: pre-wrap; padding: 4px 10px; font-weight: bold; color: #00695c; border-top: 1px solid #ddd; }
+    #bhyt-ttpt-panel .ct-status:empty { display: none; }
+    #bhyt-ttpt-panel .ct-log { overflow: auto; min-height: 60px; max-height: 24vh; margin: 0 10px 8px; padding: 6px 8px; white-space: pre-wrap;
+      word-break: break-word; font: 12.5px/1.45 Consolas, monospace; background: #f5fbfa; border: 1px solid #d3e8e5; border-radius: 4px; }
+    #bhyt-ttpt-panel .ct-log:empty { display: none; }
+  `;
+  document.documentElement.appendChild(style);
+
+  const init = () => { if ($id('list_benhnhan') && $id('list_xn_bhyt') && $id('dialog_capnhatketquattpt') && $id('sttMayTTPT')) buildUi(); };
+  init();
+  const iv = setInterval(() => { init(); if ($id('bhyt-ttpt-launch')) clearInterval(iv); }, 1500);
+})();
