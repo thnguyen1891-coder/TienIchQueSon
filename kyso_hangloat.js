@@ -736,7 +736,7 @@
     return pdfViewerOpen() && shown($id('smartcav2-plugin-top-menu-button-sign-list'))
       && total > 0 && cv && cv.width > 0;
   };
-  const PDF_OPEN_WAIT_MS = 15000; // thời gian chờ tối đa HIS mở trình ký PDF
+  const PDF_OPEN_WAIT_MS = 45000; // thời gian chờ tối đa HIS mở trình ký PDF (HIS có lúc mất 15-30 giây)
   const pdfTotalPages = () => parseInt($id('smartcav2-plugin-top-menu-page-nums-text')?.value || '0', 10) || 0;
   const pdfCurrentPage = () => parseInt($id('smartcav2-plugin-top-menu-input-page')?.value || '0', 10) || 0;
   const pdfCanvas = n => $id('smartcav2-plugin-canvas-' + n);
@@ -1037,7 +1037,11 @@
       if (sec - lastTick >= 5) { lastTick = sec; ctx.log(`  ${tag}: đang chờ HIS mở trình ký... ${sec}s`); }
       await sleep(300);
     }
-    if (!ready) return false;
+    if (!ready) {
+      // Hết giờ: nếu trình ký vẫn mở dở thì đóng (không ký) để không chặn phiếu sau
+      if (pdfViewerOpen()) { try { await closePdfNoSign(); } catch (_) {} }
+      return false;
+    }
     await sleep(1000); // chờ HIS vẽ xong và gắn sự kiện cho các nút
     // Chờ HIS làm xong việc của nó (về trang đầu, tự thêm khung chữ ký khi chỉ còn 1 vai trò): đứng yên 1,2 giây
     let sig = '', since = Date.now();
@@ -1791,7 +1795,7 @@
     const lines = [[`DANH SÁCH VỊ TRÍ CHƯA KÝ - ${location.pathname.split('/').pop()} - ${now.toLocaleString('vi-VN')}`], [],
       ['STT', 'Số phiếu / Mã BA', 'Họ tên bệnh nhân', 'Vị trí chưa ký', 'Lý do'],
       ...lastMissing.map((m, i) => [i + 1, m.phieu, m.name, itemLabel(m.it), m.note])];
-    const csv = '﻿' + lines.map(r => r.map(cell).join(',')).join('\r\n');
+    const csv = '' + String.fromCharCode(0xFEFF) + '' + lines.map(r => r.map(cell).join(',')).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const pad = n => String(n).padStart(2, '0');
@@ -2096,7 +2100,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.5)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.6)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
