@@ -186,25 +186,86 @@
   }
   const tdtTime = stt => { const x = pdtRows().find(r => r.stt === stt); return x ? (cell(x.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}/) || [''])[0] : ''; };
   const ngayOf = stt => (pdtRows().find(r => r.stt === stt) || {}).ngay || '';
-  // -> Map phút -> "số phiếu (giờ)"
-  async function usedTimes(ngay) {
+  // Bác sĩ đang đăng nhập (HIS lấy người đăng nhập làm người chỉ định CLS). Tiêu đề trang: "49205937-Tên"
+  function currentDoctor() {
+    const a = Array.from(document.querySelectorAll('a.mau')).map(x => x.textContent.trim()).find(t => /^\d+-\S/.test(t));
+    if (a) { const m = /^(\d+)-(.+)$/.exec(a); return { ma: m[1], ten: m[2].trim() }; }
+    const s = Array.from(document.scripts).map(x => x.textContent).join('\n');
+    const m = /\$\("#bacsidieutri"\)\.val\(\)\s*:\s*"(\d+)"/.exec(s);
+    return { ma: m ? m[1] : '', ten: '' };
+  }
+  const sameDoctor = (x, bs) => (x.NGUOI_CHI_DINH != null && String(x.NGUOI_CHI_DINH) !== '')
+    ? String(x.NGUOI_CHI_DINH) === bs.ma : (!!bs.ten && norm(x.TEN_NHANVIEN) === norm(bs.ten));
+  // Khoa / phòng của danh sách BN đang xem (lấy từ lần HIS tải danh sách; dự phòng: ô chọn trên trang)
+  function khoaPhong() {
+    const u = performance.getEntriesByType('resource').map(e => e.name).filter(n => /noitru_danhsachbenhnhantheokhoa/.test(n)).pop();
+    if (u) { try { const q = new URL(u).searchParams; if (q.get('phongban') && q.get('maphong')) return { pb: q.get('phongban'), mp: q.get('maphong') }; } catch (_) {} }
+    return { pb: $id('danhmuc_phongban')?.value || $id('khoabs')?.value || '', mp: $id('tenphongbenh')?.value || '' };
+  }
+  const P_ALL = '&_search=false&rows=1000000&page=1&sidx=&sord=asc';
+  const CLS_EPS = ['noitru_xetnghiem_ds_phieuxetnghiem_svv', 'noitru_cdha_ds_phieu_svv', 'noitru_ttpt_ds_phieu_svv'];
+  async function pool(tasks, n) {
+    const out = []; let i = 0;
+    await Promise.all(Array.from({ length: n }, async () => { while (i < tasks.length) { const k = i++; out[k] = await tasks[k](); } }));
+    return out;
+  }
+  const ymdOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // Phiếu CLS của 1 BN trên các phiếu điều trị ngày `ngay` (chỉ đọc)
+  async function clsOfPatient(b, sttList, ymd) {
+    const jobs = [];
+    for (const stt of sttList) for (const ep of CLS_EPS)
+      jobs.push(() => getJson(`${ep}?url=${conv([stt, b.sttBenhan, b.sttDot, DVTT, ymd, b.svv, b.dt])}${P_ALL}`).catch(() => []));
+    return (await pool(jobs, 6)).flat();
+  }
+  // Các BN KHÁC trong khoa (mới vào, có giường, không giường, đã chuyển): phiếu CLS ngày `ngay` của cùng bác sĩ
+  async function otherPatientsTimes(ngay, self, bs) {
+    const d = parseDmy(ngay), kp = khoaPhong();
+    if (!d || !kp.pb || !kp.mp) return { list: [], err: 'không xác định được khoa/phòng' };
+    const ymd = ymdOf(d);
+    const bns = new Map();
+    for (const tt of ['0', '1', '2', '8']) {
+      const rows = await getJson(`noitru_danhsachbenhnhantheokhoa?phongban=${encodeURIComponent(kp.pb)}&tt=${tt}&dvtt=${DVTT}&maphong=${encodeURIComponent(kp.mp)}${P_ALL}`).catch(() => []);
+      for (const b of rows) {
+        const key = `${b.STT_BENHAN}|${b.STT_DOTDIEUTRI}`;
+        if (b.STT_BENHAN && key !== self) bns.set(key, { sttBenhan: b.STT_BENHAN, sttDot: b.STT_DOTDIEUTRI || '1', svv: b.SOVAOVIEN, dt: b.SOVAOVIEN_DT, ten: b.TEN_BENH_NHAN || b.TEN_BENH_NHAN_HT || '' });
+      }
+    }
+    const pdts = await pool([...bns.values()].map(b => async () => {
+      const rows = await getJson(`noitru_ds_dotdieutri?stt_benhan=${encodeURIComponent(b.sttBenhan)}&stt_dotdieutri=${encodeURIComponent(b.sttDot)}&dvtt=${DVTT}${P_ALL}`).catch(() => []);
+      return { b, stts: rows.filter(r => String(r.NGAY_LAP || '').includes(ngay)).map(r => String(r.STT_DIEUTRI)) };
+    }), 6);
+    const list = [];
+    for (const { b, stts } of pdts.filter(x => x.stts.length)) {
+      for (const x of await clsOfPatient(b, stts, ymd)) if (sameDoctor(x, bs)) list.push({ x, ten: b.ten });
+    }
+    return { list, nBn: bns.size };
+  }
+  // -> Map phút -> mô tả. BN này: tránh MỌI phiếu CLS; BN khác: tránh phiếu của CÙNG bác sĩ đang đăng nhập
+  async function usedTimes(ngay, withOthers = true) {
     const c = ctx(), k = patientKeys();
     const d = parseDmy(ngay);
     const used = new Map();
+    used.info = '';
     if (!d || !k.sttBenhan || !c.svv) return used;
-    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const P = '&_search=false&rows=1000000&page=1&sidx=&sord=asc';
-    const eps = ['noitru_xetnghiem_ds_phieuxetnghiem_svv', 'noitru_cdha_ds_phieu_svv', 'noitru_ttpt_ds_phieu_svv'];
-    const jobs = [];
-    for (const r of pdtRows().filter(x => x.ngay === ngay)) {
-      for (const ep of eps) jobs.push(getJson(`${ep}?url=${conv([r.stt, k.sttBenhan, k.sttDot, DVTT, ymd, c.svv, c.dt])}${P}`).catch(() => []));
-    }
-    for (const rows of await Promise.all(jobs)) {
-      for (const x of rows) {
-        const m = toMin(x.GIO_CHI_DINH);
-        if (m == null) continue;
-        const so = x.SO_PHIEU_XN || x.SO_PHIEU_CDHA || x.SO_PHIEU_DICHVU || '';
-        used.set(m, `${so} (${String(x.GIO_CHI_DINH).slice(0, 5)}${x.TEN_NHANVIEN ? ' - ' + x.TEN_NHANVIEN : ''})`);
+    const ymd = ymdOf(d);
+    const put = (x, who) => {
+      const m = toMin(x.GIO_CHI_DINH);
+      if (m == null || used.has(m)) return;
+      const so = x.SO_PHIEU_XN || x.SO_PHIEU_CDHA || x.SO_PHIEU_DICHVU || '';
+      used.set(m, `${who}${so} (${String(x.GIO_CHI_DINH).slice(0, 5)}${x.TEN_NHANVIEN ? ' - ' + x.TEN_NHANVIEN : ''})`);
+    };
+    const me = { ...k, svv: c.svv, dt: c.dt };
+    for (const x of await clsOfPatient(me, pdtRows().filter(r => r.ngay === ngay).map(r => r.stt), ymd)) put(x, '');
+    used.self = used.size;
+    if (withOthers) {
+      const bs = currentDoctor();
+      if (!bs.ma && !bs.ten) used.info = 'không xác định được bác sĩ đăng nhập -> chỉ tránh trùng trong BN này';
+      else {
+        try {
+          const o = await otherPatientsTimes(ngay, `${k.sttBenhan}|${k.sttDot}`, bs);
+          if (o.err) used.info = o.err + ' -> chỉ tránh trùng trong BN này';
+          else { o.list.forEach(({ x, ten }) => put(x, `BN ${ten}: `)); used.info = `đã quét ${o.nBn} BN khác của khoa (${bs.ten || bs.ma})`; }
+        } catch (e) { used.info = 'lỗi quét BN khác: ' + e.message; }
       }
     }
     return used;
@@ -382,7 +443,8 @@
     // Giờ chỉ định cho các phiếu CLS MỚI: bắt đầu từ giờ bạn nhập (trống -> gợi ý), mỗi phiếu sau +1 phút, bỏ qua phút đã dùng
     const ngay = ngayOf(stt);
     const used = await usedTimes(ngay);
-    if (used.size) log(`Giờ đã có phiếu CLS ngày ${ngay}: ${[...used.keys()].sort((a, b) => a - b).map(fmtMin).join(', ')}`);
+    if (used.size) log(`Giờ đã dùng ngày ${ngay} (BN này + BN khác cùng bác sĩ): ${[...used.keys()].sort((a, b) => a - b).map(fmtMin).join(', ')}`);
+    if (used.info) log(`  (${used.info})`);
     let next = toMin(opt.gio);
     if (next == null) { next = suggestTime(stt, used); if (next != null) log(`Giờ chỉ định gợi ý: ${fmtMin(next)} (giờ lập tờ điều trị ${tdtTime(stt)} + 5 phút)`); }
     else if (used.has(next)) log(`⚠ ${fmtMin(next)} đã có phiếu ${used.get(next)} -> lùi sang phút trống kế tiếp`);
@@ -469,7 +531,7 @@
         <span class="cl-hint">(chung: mỗi phòng/loại 1 phiếu - HIS bắt buộc tách XN / Siêu âm / X quang / TT / PT...; tick "riêng" ở từng DV để tách)</span><br>
         <label class="cl-gopl"><input type="checkbox" class="cl-gop"> Thêm vào phiếu CLS đã có của phiếu điều trị (cùng phòng/loại, chưa có kết quả) thay vì tạo phiếu mới</label><br>
         Giờ chỉ định: <input type="time" class="cl-gio" step="60"> <button type="button" class="cl-sug" title="Gợi ý: giờ lập tờ điều trị + 5 phút, tránh phút đã có phiếu CLS">Gợi ý</button>
-        <span class="cl-hint">phiếu mới sau +1 phút, tự né phút đã dùng; thêm vào phiếu cũ giữ giờ cũ</span><br>
+        <span class="cl-hint">phiếu mới sau +1 phút; tự né phút đã có CLS của BN này và phút bác sĩ đang đăng nhập đã chỉ định cho BN khác trong khoa; thêm vào phiếu cũ giữ giờ cũ</span><br>
         <span class="cl-used"></span>
         Khi HIS hỏi (đã chỉ định trong ngày, còn thời hạn, vượt số lần...): <select class="cl-pol">
           <option value="wait">Dừng chờ tôi chọn trên HIS</option><option value="ok">Tự bấm Tiếp tục</option></select>
@@ -533,9 +595,12 @@
     const showUsed = () => {
       const stt = $('.cl-pdt').value;
       const m = toMin($('.cl-gio').value);
-      const list = [...usedNow.keys()].sort((a, b) => a - b).map(fmtMin);
-      const clash = m != null && usedNow.has(m) ? ` <b style="color:#c62828">⚠ ${fmtMin(m)} trùng phiếu ${esc(usedNow.get(m))} - khi chạy sẽ lùi sang phút trống</b>` : '';
-      $('.cl-used').innerHTML = stt ? `Giờ lập tờ điều trị: <b>${esc(tdtTime(stt) || '?')}</b> | Đã có phiếu CLS lúc: ${list.length ? esc(list.join(', ')) : 'chưa có'}${clash}<br>` : '';
+      const ks = [...usedNow.keys()].sort((a, b) => a - b);
+      const self = ks.filter(k => !/^BN /.test(usedNow.get(k))), oth = ks.filter(k => /^BN /.test(usedNow.get(k)));
+      const clash = m != null && usedNow.has(m) ? ` <b style="color:#c62828">⚠ ${fmtMin(m)} trùng ${esc(usedNow.get(m))} - khi chạy sẽ lùi sang phút trống</b>` : '';
+      $('.cl-used').innerHTML = stt ? `Giờ lập tờ điều trị: <b>${esc(tdtTime(stt) || '?')}</b> | CLS của BN này: ${self.length ? esc(self.map(fmtMin).join(', ')) : 'chưa có'}` +
+        ` | BS này với BN khác: <span title="${esc(oth.map(k => usedNow.get(k)).join('\n'))}">${oth.length ? esc(oth.map(fmtMin).join(', ')) : 'chưa có'}</span>` +
+        (usedNow.info ? ` <span class="cl-hint">(${esc(usedNow.info)})</span>` : '') + `${clash}<br>` : '';
     };
     const fillSuggest = async () => {
       const stt = $('.cl-pdt').value;
