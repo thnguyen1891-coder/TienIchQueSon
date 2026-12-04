@@ -63,13 +63,20 @@
     await waitFor(() => !popup(), 3000, 100);
   }
   // Chờ cond() đúng, xử lý hộp thông báo dọc đường. Sau hộp thông báo mà quá 3,5 giây cond vẫn sai -> 'fail' (HIS chặn)
-  async function waitDone(cond, timeout, log, policy) {
+  // pre(p) === 'ok': hộp hỏi do chính thao tác của mình (VD xác nhận Xóa) -> bấm Đồng ý luôn
+  async function waitDone(cond, timeout, log, policy, pre) {
     let t0 = Date.now(), lastPop = 0;
     const msgs = [];
     while (Date.now() - t0 < timeout) {
       if (stop) throw new Error('Đã dừng');
       const p = popup();
-      if (p) { msgs.push(p.text); await settle(p, log, policy); lastPop = t0 = Date.now(); continue; }
+      if (p) {
+        msgs.push(p.text);
+        if (pre && pre(p) === 'ok') { p.ok?.click(); await waitFor(() => !popup(), 3000, 100); }
+        else await settle(p, log, policy);
+        lastPop = t0 = Date.now();
+        continue;
+      }
       const v = cond();
       if (v) return { v, msgs };
       if (lastPop && Date.now() - lastPop > 3500) return { v: null, msgs };
@@ -472,6 +479,23 @@
       next = Math.min(m + 1, 1439);
       return fmtMin(m);
     };
+    await openCls(stt, log);
+    const sum = { ok: [], miss: [], dup: [] };
+    try {
+      for (const t of ['xn', 'cdha', 'tt']) {
+        const list = items.filter(x => x.t === t);
+        if (!list.length) continue;
+        if (stop) throw new Error('Đã dừng');
+        const r = await orderType(t, list, log, opt);
+        sum.ok.push(...r.ok); sum.miss.push(...r.miss); sum.dup.push(...r.dup);
+      }
+    } finally { await closeCls(stt, log); }
+    if (norm(ctx().name) !== norm(pt.name)) log('⚠ Họ tên BN trên HIS đã đổi trong lúc chạy - kiểm tra lại');
+    return sum;
+  }
+
+  // Chọn phiếu điều trị -> Sửa -> mở hộp "Cận lâm sàng"
+  async function openCls(stt, log) {
     await pickPdt(stt);
     if ($id('bt_cls')?.disabled) {
       const sua = $id('sua');
@@ -486,30 +510,78 @@
     $id('bt_cls').click();
     if (!await waitFor(() => shown($id('xetnghiem_bt')), 10000, 150)) throw new Error('Không mở được hộp "Cận lâm sàng"');
     await closePopup(true);
-    const sum = { ok: [], miss: [], dup: [] };
+  }
+  // Đóng hộp "Cận lâm sàng" -> Lưu phiếu điều trị (thoát chế độ Sửa)
+  async function closeCls(stt, log) {
+    await closePopup(true);
+    if (shown($id('cls_bt_dong'))) { $id('cls_bt_dong').click(); await sleep(700); }
+    const luu = $id('luu');
+    if (luu && !luu.disabled) {
+      luu.click();
+      const s = await waitFor(() => { const p = popup(); if (p) return 'popup'; return luu.disabled && 'ok'; }, 15000, 150).catch(() => null);
+      if (s === 'popup') log(`Lưu phiếu điều trị: HIS báo "${await closePopup(true)}"`);
+      else if (!s) log('⚠ Phiếu điều trị chưa Lưu xong - kiểm tra lại');
+      else log(`Phiếu ${stt}: đã Lưu phiếu điều trị`);
+    }
+  }
+
+  // ---- Phiếu CLS đã có trên 1 phiếu điều trị (chỉ đọc) ----
+  const DACHON = { xn: 'noitru_laydanhsach_xetnghiem_dachon', cdha: 'noitru_laydanhsach_cdha_dachon', tt: 'noitru_laydanhsach_ttpt_dachon' };
+  async function listPhieuCls(stt) {
+    const c = ctx(), k = patientKeys(), d = parseDmy(ngayOf(stt));
+    if (!d || !k.sttBenhan || !c.svv) return [];
+    const ymd = ymdOf(d);
+    const out = [];
+    await Promise.all(['xn', 'cdha', 'tt'].map(async (t, i) => {
+      const rows = await getJson(`${CLS_EPS[i]}?url=${conv([stt, k.sttBenhan, k.sttDot, DVTT, ymd, c.svv, c.dt])}${P_ALL}`).catch(() => []);
+      const T = TYPES[t];
+      for (const x of rows) {
+        const so = String(x[T.soCol] || '');
+        if (!so) continue;
+        const bh = String(x.CO_BHYT ?? x.BHYT_CHI ?? 'Yes') === 'Yes' || String(x.CO_BHYT ?? x.BHYT_CHI) === '1' ? 'false' : 'true';
+        const arr = t === 'tt' ? [bh, DVTT, so, x.MA_LOAI_DICHVU || '', x.CHUYEN_KHOA ?? '0', x.CHI_TIET_CHUYEN_KHOA ?? '0'] : [bh, DVTT, so];
+        const dv = await getJson(`${DACHON[t]}?url=${conv(arr)}${P_ALL}`).catch(() => null);
+        out.push({ t, so, gio: String(x.GIO_CHI_DINH || '').slice(0, 5), nguoi: x.TEN_NHANVIEN || '',
+          locked: String(x.TRANG_THAI_XET_NGHIEM) === '1' || String(x.DA_THANH_TOAN) === '1',
+          dvs: dv ? dv.map(r => String(r[T.ten] || '').trim()).filter(Boolean) : null });
+      }
+    }));
+    return out.sort((a, b) => a.t.localeCompare(b.t) || a.so.localeCompare(b.so, undefined, { numeric: true }));
+  }
+
+  // ---- Xóa phiếu CLS: Sửa -> Chỉ định CLS -> hộp từng loại -> bấm phiếu -> Xóa -> HIS hỏi "Bạn có muốn xóa ... phiếu X" -> Đồng ý ----
+  async function deleteRun(stt, list, log, policy) {
+    const res = { ok: [], fail: [] };
+    await openCls(stt, log);
     try {
       for (const t of ['xn', 'cdha', 'tt']) {
-        const list = items.filter(x => x.t === t);
-        if (!list.length) continue;
-        if (stop) throw new Error('Đã dừng');
-        const r = await orderType(t, list, log, opt);
-        sum.ok.push(...r.ok); sum.miss.push(...r.miss); sum.dup.push(...r.dup);
+        const mine = list.filter(x => x.t === t);
+        if (!mine.length) continue;
+        const T = TYPES[t];
+        $id(T.open).click();
+        if (!await waitFor(() => shown($id(T.xoa)), 10000, 150)) throw new Error(`Không mở được hộp ${T.label}`);
+        await closePopup(true);
+        await sleep(600);
+        await stableRows(T.phieu, 800, 8000);
+        try {
+          for (const p of mine) {
+            if (stop) throw new Error('Đã dừng');
+            if (!await openPhieu(T, p.so)) { log(`  ⚠ Không thấy phiếu ${p.so} trong hộp ${T.label} (đã xóa?)`); res.fail.push(p); continue; }
+            $id(T.xoa).click();
+            let asked = false;
+            const { v } = await waitDone(() => !rowsOf(T.phieu).some(r => soOf(T, r) === p.so) && 'ok', 15000, log, policy,
+              pp => { if (!asked && /xóa/i.test(pp.text) && pp.text.includes(p.so)) { asked = true; return 'ok'; } return null; });
+            if (v) { log(`  🗑 Đã xóa ${T.short} ${p.so}${p.dvs && p.dvs.length ? ': ' + p.dvs.join('; ') : ''}`); res.ok.push(p); }
+            else { log(`  ⚠ Chưa xóa được ${p.so}`); res.fail.push(p); }
+            await sleep(500);
+          }
+        } finally {
+          await closePopup(true);
+          if (shown($id(T.dong))) { $id(T.dong).click(); await sleep(700); }
+        }
       }
-    } finally {
-      await closePopup(true);
-      if (shown($id('cls_bt_dong'))) { $id('cls_bt_dong').click(); await sleep(700); }
-      // Lưu lại phiếu điều trị (thoát chế độ Sửa)
-      const luu = $id('luu');
-      if (luu && !luu.disabled) {
-        luu.click();
-        const s = await waitFor(() => { const p = popup(); if (p) return 'popup'; return luu.disabled && 'ok'; }, 15000, 150).catch(() => null);
-        if (s === 'popup') log(`Lưu phiếu điều trị: HIS báo "${await closePopup(true)}"`);
-        else if (!s) log('⚠ Phiếu điều trị chưa Lưu xong - kiểm tra lại');
-        else log(`Phiếu ${stt}: đã Lưu phiếu điều trị`);
-      }
-    }
-    if (norm(ctx().name) !== norm(pt.name)) log('⚠ Họ tên BN trên HIS đã đổi trong lúc chạy - kiểm tra lại');
-    return sum;
+    } finally { await closeCls(stt, log); }
+    return res;
   }
 
   // ---- Bộ chỉ định đã lưu (chrome.storage.local) ----
@@ -533,6 +605,11 @@
       <div class="cl-head"><b>Chỉ định cận lâm sàng</b><span class="cl-x" title="Đóng">✕</span></div>
       <div class="cl-pt"><span class="cl-name"></span> <button type="button" class="cl-ref" title="Đọc lại BN đang chọn + danh mục">↻</button><br>
         Phiếu điều trị: <select class="cl-pdt"></select></div>
+      <div class="cl-have">
+        <div class="cl-have-h">Phiếu CLS đã có: <span class="cl-have-n"></span>
+          <button type="button" class="cl-have-ref" title="Đọc lại danh sách phiếu CLS">↻</button>
+          <button type="button" class="cl-del" title="Xóa các phiếu CLS đang tick (Sửa -> Chỉ định CLS -> bấm phiếu -> Xóa)">🗑 Xóa phiếu đã chọn</button></div>
+        <div class="cl-have-list"></div></div>
       <div class="cl-sets">Bộ đã lưu: <select class="cl-setsel"><option value="">-- chọn bộ --</option></select>
         <button type="button" class="cl-setdel" title="Xóa bộ đang chọn">🗑</button>
         <input class="cl-setname" placeholder="Tên bộ mới"><button type="button" class="cl-setsave">Lưu bộ</button></div>
@@ -607,6 +684,60 @@
       const want = [keep, cur].find(v => v && rows.some(r => r.stt === v));
       if (want) $('.cl-pdt').value = want;
     };
+    // ---- Phiếu CLS đã có + Xóa ----
+    let haveList = [], haveSeq = 0, delArmed = 0;
+    const delDisarm = () => { delArmed = 0; $('.cl-del').textContent = '🗑 Xóa phiếu đã chọn'; $('.cl-del').classList.remove('armed'); };
+    const renderHave = () => {
+      $('.cl-have-n').textContent = haveList.length ? `${haveList.length} phiếu` : '';
+      $('.cl-have-list').innerHTML = haveList.length ? haveList.map((p, i) =>
+        `<label class="cl-hv${p.locked ? ' locked' : ''}" title="${esc((p.dvs || []).join('\n'))}"><input type="checkbox" data-i="${i}"${p.locked ? ' disabled' : ''}>` +
+        `<span class="cl-tag cl-${p.t}">${TAG[p.t]}</span><span class="cl-so">${esc(p.so)}</span><span class="cl-hg">${esc(p.gio)}</span>` +
+        `<span class="cl-hd">${p.locked ? '🔒 có KQ/đã TT - ' : ''}${p.dvs ? (p.dvs.length ? esc(p.dvs.join('; ')) : '<i>(phiếu rỗng)</i>') : '?'}</span></label>`).join('')
+        : '<div class="cl-empty">Chưa có phiếu CLS nào</div>';
+      delDisarm();
+    };
+    const loadHave = async () => {
+      const stt = $('.cl-pdt').value;
+      const seq = ++haveSeq;
+      if (!stt) { haveList = []; renderHave(); return; }
+      $('.cl-have-list').innerHTML = '<div class="cl-empty">Đang đọc...</div>';
+      let l = [];
+      try { l = await listPhieuCls(stt); } catch (_) {}
+      if (seq !== haveSeq) return;
+      haveList = l; renderHave();
+    };
+    $('.cl-have-ref').addEventListener('click', () => { if (!running) loadHave(); });
+    $('.cl-have-list').addEventListener('change', delDisarm);
+    $('.cl-del').addEventListener('click', async () => {
+      if (running) return;
+      const stt = $('.cl-pdt').value;
+      const list = Array.from(panel.querySelectorAll('.cl-have-list input:checked')).map(c => haveList[+c.dataset.i]).filter(Boolean);
+      if (!list.length) { log('Tick phiếu CLS cần xóa ở mục "Phiếu CLS đã có"'); return; }
+      const c = ctx();
+      if (!c.svv || `${c.svv}|${c.dt}|${c.gt}` !== catKey) { log('BN trên HIS đã đổi - bấm ↻ để nạp lại'); return; }
+      if (!delArmed || Date.now() - delArmed > 8000) {
+        delArmed = Date.now();
+        $('.cl-del').textContent = `Bấm lần nữa: XÓA ${list.length} phiếu (${list.map(p => p.so.replace(/^.*\./, '')).join(', ')})`;
+        $('.cl-del').classList.add('armed');
+        return;
+      }
+      delDisarm();
+      running = true; stop = false;
+      $('.cl-go').disabled = $('.cl-del').disabled = true; $('.cl-stop').disabled = false; $('.cl-log').innerHTML = '';
+      log(`${c.name} - phiếu ${stt}: xóa ${list.length} phiếu CLS`);
+      try {
+        const r = await deleteRun(stt, list, log, $('.cl-pol').value);
+        log(`—— Kết quả: 🗑 ${r.ok.length} đã xóa | ⚠ ${r.fail.length} chưa xóa được`);
+      } catch (e) {
+        log('❌ ' + e.message);
+        await closePopup(true).catch(() => {});
+        log('⚠ Kiểm tra lại hộp Cận lâm sàng / phiếu điều trị trên HIS (có thể đang mở dở).');
+      } finally {
+        running = false; setStatus(''); $('.cl-go').disabled = $('.cl-del').disabled = false; $('.cl-stop').disabled = true;
+        loadHave(); fillSuggest();
+      }
+    });
+
     let usedNow = new Map();
     const showUsed = () => {
       const stt = $('.cl-pdt').value;
@@ -643,6 +774,7 @@
       $('.cl-name').textContent = c.name ? `BN: ${c.name}` : 'Chưa chọn bệnh nhân trên HIS';
       renderPdt();
       fillSuggest();
+      loadHave();
       const key = `${c.svv}|${c.dt}|${c.gt}`;
       if (!c.svv) { catalog = null; catKey = ''; renderRes(); return; }
       if (key !== catKey || !catalog) {
@@ -667,7 +799,7 @@
     $('.cl-ref').addEventListener('click', () => { if (!running) { catKey = ''; refresh(); } });
     $('.cl-q').addEventListener('input', renderRes);
     $('.cl-type').addEventListener('change', renderRes);
-    $('.cl-pdt').addEventListener('change', () => { disarm(); fillSuggest(); });
+    $('.cl-pdt').addEventListener('change', () => { disarm(); fillSuggest(); loadHave(); });
     $('.cl-sug').addEventListener('click', () => fillSuggest(true));
     $('.cl-gio').addEventListener('input', () => { disarm(); showUsed(); });
     $('.cl-res').addEventListener('click', e => {
@@ -742,7 +874,7 @@
       }
       disarm();
       running = true; stop = false;
-      $('.cl-go').disabled = true; $('.cl-stop').disabled = false; $('.cl-log').innerHTML = '';
+      $('.cl-go').disabled = $('.cl-del').disabled = true; $('.cl-stop').disabled = false; $('.cl-log').innerHTML = '';
       log(`${c.name} - phiếu ${stt}: ${items.length} dịch vụ - ${opt.mode === 'rieng' ? 'mỗi DV 1 phiếu' : `chung phiếu${opt.gop ? ', thêm vào phiếu sẵn có' : ''}`}` +
         ` - HIS hỏi: ${opt.policy === 'wait' ? 'chờ bạn chọn' : 'tự Tiếp tục'}`);
       try {
@@ -754,7 +886,7 @@
         log('❌ ' + e.message);
         await closePopup(true).catch(() => {});
         log('⚠ Kiểm tra lại hộp Cận lâm sàng / phiếu điều trị trên HIS (có thể đang mở dở).');
-      } finally { running = false; setStatus(''); $('.cl-go').disabled = false; $('.cl-stop').disabled = true; fillSuggest(); }
+      } finally { running = false; setStatus(''); $('.cl-go').disabled = $('.cl-del').disabled = false; $('.cl-stop').disabled = true; fillSuggest(); loadHave(); }
     });
   }
 
@@ -790,6 +922,17 @@
     #bhyt-cls-panel .cl-add, #bhyt-cls-panel .cl-ok, #bhyt-cls-panel .cl-rm { flex: none; width: 16px; text-align: center; cursor: pointer; }
     #bhyt-cls-panel .cl-add { color: #00695c; font-size: 15px; } #bhyt-cls-panel .cl-ok { color: #2e7d32; } #bhyt-cls-panel .cl-rm { color: #c62828; }
     #bhyt-cls-panel .cl-empty { padding: 6px; color: #888; }
+    #bhyt-cls-panel .cl-have { border-bottom: 1px solid #ddd; padding: 4px 10px; }
+    #bhyt-cls-panel .cl-have-h { display: flex; align-items: center; gap: 6px; font-weight: bold; color: #004d40; }
+    #bhyt-cls-panel .cl-have-n { flex: 1; font-weight: normal; color: #555; }
+    #bhyt-cls-panel .cl-have-list { max-height: 16vh; overflow: auto; margin-top: 3px; }
+    #bhyt-cls-panel .cl-hv { display: flex; align-items: center; gap: 6px; padding: 1px 2px; cursor: pointer; white-space: nowrap; }
+    #bhyt-cls-panel .cl-hv.locked { color: #999; cursor: default; }
+    #bhyt-cls-panel .cl-so { flex: none; width: 150px; color: #444; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+    #bhyt-cls-panel .cl-hg { flex: none; width: 38px; color: #00695c; }
+    #bhyt-cls-panel .cl-hd { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+    #bhyt-cls-panel .cl-del { background: #fff3f3; color: #c62828; border-color: #e57373; }
+    #bhyt-cls-panel .cl-del.armed { background: #c62828; color: #fff; border-color: #8e0000; }
     #bhyt-cls-panel .cl-rg { flex: none; font-size: 11px; color: #555; cursor: pointer; white-space: nowrap; }
     #bhyt-cls-panel .cl-rg input { margin: 0 2px 0 0; vertical-align: -2px; }
     #bhyt-cls-panel .cl-opt { padding: 6px 10px 2px; line-height: 1.7; color: #004d40; }
