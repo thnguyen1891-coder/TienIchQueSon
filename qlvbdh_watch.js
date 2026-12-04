@@ -125,14 +125,26 @@ async function qlvbApi(path, bodyObj, opts = {}) {
     if (tmp) chrome.tabs.remove(tmp.id).catch(() => { });
   }
 }
-function qlvbListBody() {
+// Mã danh sách (loaiDanhSach) của các thẻ trên trang Xử lý công việc – đã đối chiếu trên web 04/12/2026
+const QLVB_DS = {
+  chua: { ma: '10', ten: 'Chưa xử lý', icon: '📥', url: QLVB_LIST_URL },
+  trinhky: { ma: '11', ten: 'Trình ký', icon: '✍️', url: QLVB_BASE + '/QUAN_LY_VAN_BAN.XU_LY_CONG_VIEC.DANH_SACH_TRINH_KY' },
+  phoihop: { ma: '7', ten: 'Phối hợp', icon: '🤝', url: QLVB_BASE + '/quan-ly-van-ban/xu-ly-cong-viec/phoi-hop.html' },
+  debiet: { ma: '8', ten: 'Để biết', icon: '👁', url: QLVB_BASE + '/QUAN_LY_VAN_BAN.XU_LY_CONG_VIEC.DANH_SACH_DE_BIET' }
+};
+function qlvbListBody(ma) {
   const y = new Date().getFullYear();
   const from = new Date().getMonth() === 0 ? '01/01/' + (y - 1) : '01/01/' + y;
-  return { page: 1, pageSize: 200, loaiDanhSach: '10', ngayXuLyFrom: from, ngayXuLyTo: '31/12/' + y, loaiCongViec: -1, loaiSapXep: 0, kieuSapXep: 0, treHan: false, timGanDung: true, isXuLyGap: 0, isVanBanQD28: 0, laHoSoKyGiay: -1 };
+  return { page: 1, pageSize: 200, loaiDanhSach: ma || '10', ngayXuLyFrom: from, ngayXuLyTo: '31/12/' + y, loaiCongViec: -1, loaiSapXep: 0, kieuSapXep: 0, treHan: false, timGanDung: true, isXuLyGap: 0, isVanBanQD28: 0, laHoSoKyGiay: -1 };
 }
-async function qlvbFetchList(opts) {
-  const r = await qlvbApi('/major/xuly/timkiem', qlvbListBody(), opts);
-  if (r.ok) return { ok: true, items: (r.json.result && r.json.result.data) || [], via: r.via };
+function qlvbTotal(res) {
+  const p = res && res.pagination;
+  const n = p && (p.totalCount != null ? p.totalCount : p.total);
+  return typeof n === 'number' ? n : ((res && res.data) || []).length;
+}
+async function qlvbFetchList(opts, ma) {
+  const r = await qlvbApi('/major/xuly/timkiem', qlvbListBody(ma), opts);
+  if (r.ok) return { ok: true, items: (r.json.result && r.json.result.data) || [], total: qlvbTotal(r.json.result), via: r.via };
   return r;
 }
 function qlvbErr(r) { return r.login ? { err: 'Hết phiên đăng nhập QLVBĐH' } : { err: r.err || 'lỗi không rõ' }; }
@@ -332,6 +344,69 @@ function qlvbHuyBtn(f) { return [{ text: '✖ Hủy', callback_data: 'fx:' + f.n
 function qlvbSoTuTin(msg) {
   return (msg && msg.text || '').split('\n')[0].replace(/^\d+\.\s*/, '').replace(/^🔴 GẤP – /, '').split(' – ')[0].slice(0, 60);
 }
+// Bàn phím cố định dưới ô chat: bấm để tự kiểm tra từng danh sách
+function qlvbMenuKb() {
+  const b = k => QLVB_DS[k].icon + ' ' + QLVB_DS[k].ten;
+  return { keyboard: [[{ text: b('chua') }, { text: b('trinhky') }], [{ text: b('phoihop') }, { text: b('debiet') }], [{ text: '📊 Tổng hợp' }]], resize_keyboard: true, is_persistent: true };
+}
+function qlvbLoaiTuChu(text) {
+  // Chỉ nhận đúng chữ của nút hoặc lệnh (để câu trả lời nội dung như "chưa xử lý xong..." không bị hiểu nhầm)
+  const t = qlvbBoDau(text).replace(/^[^a-z/]+/, '').replace(/@\w+$/, '').trim();
+  if (/^(\/ds|\/chuaxuly|chua xu ly|ds|\/danhsach|\/list)$/.test(t)) return 'chua';
+  if (/^(\/trinhky|trinh ky)$/.test(t)) return 'trinhky';
+  if (/^(\/phoihop|phoi hop)$/.test(t)) return 'phoihop';
+  if (/^(\/debiet|de biet)$/.test(t)) return 'debiet';
+  if (/^(\/tonghop|tong hop)$/.test(t)) return 'tong';
+  return null;
+}
+// Danh sách Trình ký / Phối hợp / Để biết: gửi gọn trong 1–vài tin, kèm nút mở đúng trang web
+async function qlvbSendLoai(cfg, key) {
+  if (key === 'chua') return qlvbSendDs(cfg);
+  const d = QLVB_DS[key];
+  const l = await qlvbFetchList(undefined, d.ma);
+  if (!l.ok) { await qlvbTelegram(cfg, '⚠️ Không đọc được QLVBĐH: ' + (l.login ? 'hết phiên đăng nhập' : l.err)); return; }
+  const btn = { reply_markup: { inline_keyboard: [[{ text: '🔗 Mở danh sách ' + d.ten, url: d.url }]] } };
+  if (!l.items.length) { await qlvbTelegram(cfg, d.icon + ' ' + d.ten + ': không có văn bản.', btn); return; }
+  const head = d.icon + ' ' + d.ten.toUpperCase() + ' – ' + l.total + ' văn bản (' + qlvbNow() + ')' + (l.total > 30 ? ', hiện 30 văn bản mới nhất' : '');
+  const blocks = l.items.slice(0, 30).map((it, i) => qlvbItemText(it, i + 1));
+  let cur = head;
+  const parts = [];
+  for (const b of blocks) {
+    if ((cur + '\n\n' + b).length > 3800) { parts.push(cur); cur = b; } else cur += '\n\n' + b;
+  }
+  parts.push(cur);
+  for (let i = 0; i < parts.length; i++) await qlvbTelegram(cfg, parts[i], i === parts.length - 1 ? btn : undefined);
+}
+async function qlvbSendTongHop(cfg) {
+  const dong = [];
+  for (const k of Object.keys(QLVB_DS)) {
+    const l = await qlvbFetchList(undefined, QLVB_DS[k].ma);
+    if (!l.ok) { await qlvbTelegram(cfg, '⚠️ Không đọc được QLVBĐH: ' + (l.login ? 'hết phiên đăng nhập' : l.err)); return; }
+    dong.push(QLVB_DS[k].icon + ' ' + QLVB_DS[k].ten + ': ' + l.total);
+  }
+  await qlvbTelegram(cfg, '📊 QLVBĐH – ' + qlvbNow() + '\n' + dong.join('\n') + '\nBấm nút bên dưới để xem từng danh sách.', {
+    reply_markup: { inline_keyboard: [
+      [{ text: '📥 Chưa xử lý', callback_data: 'l:chua' }, { text: '✍️ Trình ký', callback_data: 'l:trinhky' }],
+      [{ text: '🤝 Phối hợp', callback_data: 'l:phoihop' }, { text: '👁 Để biết', callback_data: 'l:debiet' }]
+    ] }
+  });
+}
+// Đăng ký menu lệnh của bot (nút "Menu" cạnh ô chat) – làm 1 lần mỗi phiên bản
+async function qlvbSetCommands(cfg) {
+  const st = await qlvbGetState();
+  const ver = chrome.runtime.getManifest().version;
+  if (st.cmdsVer === ver) return;
+  await qlvbTg(cfg, 'setMyCommands', { commands: [
+    { command: 'ds', description: 'Văn bản chưa xử lý (kèm nút xử lý)' },
+    { command: 'trinhky', description: 'Văn bản trình ký' },
+    { command: 'phoihop', description: 'Văn bản phối hợp' },
+    { command: 'debiet', description: 'Văn bản để biết' },
+    { command: 'tonghop', description: 'Số văn bản từng danh sách' },
+    { command: 'huy', description: 'Hủy thao tác đang làm' }
+  ] });
+  await qlvbTelegram(cfg, '🆕 Tiện ích QLVBĐH bản ' + ver + ': dưới ô chat có nút 📥 Chưa xử lý, ✍️ Trình ký, 🤝 Phối hợp, 👁 Để biết, 📊 Tổng hợp – bấm để tự kiểm tra bất cứ lúc nào.', { reply_markup: qlvbMenuKb() });
+  await qlvbSetState({ cmdsVer: ver });
+}
 async function qlvbSendDs(cfg) {
   const l = await qlvbFetchList();
   if (!l.ok) { await qlvbTelegram(cfg, '⚠️ Không đọc được QLVBĐH: ' + (l.login ? 'hết phiên đăng nhập' : l.err)); return; }
@@ -417,6 +492,7 @@ async function qlvbHandleUpdate(cfg, u) {
     await qlvbTg(cfg, 'answerCallbackQuery', { callback_query_id: q.id }).catch(() => { });
     let m;
     if (data === 'ds') { await qlvbSendDs(cfg); return; }
+    if ((m = data.match(/^l:(\w+)$/)) && QLVB_DS[m[1]]) { await qlvbSendLoai(cfg, m[1]); return; }
     // Nút dưới mỗi văn bản
     if ((m = data.match(/^([kwcth]):([\w-]{20,})$/))) {
       const act = m[1], id = m[2], so = qlvbSoTuTin(msg);
@@ -489,11 +565,13 @@ async function qlvbHandleUpdate(cfg, u) {
   if (!msg || !chatOk(msg.chat) || typeof msg.text !== 'string') return;
   if (msg.date && msg.date * 1000 < Date.now() - 10 * 60 * 1000) return; // tin cũ (VD tin "hi" lúc tạo bot)
   const text = msg.text.trim();
-  if (/^\/(ds|danhsach|list)\b/i.test(text) || /^ds$/i.test(text)) { await qlvbSendDs(cfg); return; }
-  if (/^\/(start|help|huongdan)\b/i.test(text)) {
-    await qlvbTelegram(cfg, 'Bot QLVBĐH (tiện ích TTYTKV Quế Sơn):\n• Có văn bản mới sẽ báo ngay, kèm các nút: Trình phê duyệt, Chuyển xử lý, Lưu chờ xử lý, Lưu kết thúc, Thêm vào HSCV điện tử (Chuyển ban hành cần chọn dự thảo nên mở web).\n• /ds – xem văn bản chưa xử lý kèm nút.\n• Bấm nút → chọn người / nội dung có sẵn hoặc trả lời bằng chữ. Chuyển và trình đều hỏi lại trước khi gửi.\n• /huy – hủy thao tác đang làm.\nChỉ chạy khi Chrome trên máy cơ quan đang mở và đã đăng nhập.');
+  if (/^\/(start|help|huongdan|menu)\b/i.test(text)) {
+    await qlvbTelegram(cfg, 'Bot QLVBĐH (tiện ích TTYTKV Quế Sơn):\n• Có văn bản mới sẽ báo ngay, kèm các nút: Trình phê duyệt, Chuyển xử lý, Lưu chờ xử lý, Lưu kết thúc, Thêm vào HSCV điện tử (Chuyển ban hành cần chọn dự thảo nên mở web).\n• Các nút dưới ô chat: 📥 Chưa xử lý, ✍️ Trình ký, 🤝 Phối hợp, 👁 Để biết, 📊 Tổng hợp – bấm để tự kiểm tra bất cứ lúc nào.\n• Bấm nút xử lý → chọn người / nội dung có sẵn hoặc trả lời bằng chữ. Chuyển và trình đều hỏi lại trước khi gửi.\n• /huy – hủy thao tác đang làm.\nChỉ chạy khi Chrome trên máy cơ quan đang mở và đã đăng nhập.', { reply_markup: qlvbMenuKb() });
     return;
   }
+  const loai = qlvbLoaiTuChu(text);
+  if (loai === 'tong') { await qlvbSendTongHop(cfg); return; }
+  if (loai) { await qlvbSendLoai(cfg, loai); return; }
   if (/^\/(huy|cancel)\b/i.test(text)) { await qlvbSetFlow(null); await qlvbTelegram(cfg, 'Đã hủy thao tác đang làm.'); return; }
   const f = await qlvbGetFlow();
   if (f && !text.startsWith('/')) {
@@ -504,7 +582,7 @@ async function qlvbHandleUpdate(cfg, u) {
       return;
     }
   }
-  await qlvbTelegram(cfg, 'Gõ /ds để xem văn bản chưa xử lý, rồi bấm nút dưới văn bản cần xử lý.');
+  await qlvbTelegram(cfg, 'Bấm các nút dưới ô chat để xem danh sách (Chưa xử lý, Trình ký, Phối hợp, Để biết), rồi bấm nút dưới văn bản cần xử lý.', { reply_markup: qlvbMenuKb() });
 }
 function qlvbBoDau(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().trim(); }
 // Long-poll ~50 giây mỗi lần báo thức (1 phút/lần) -> phản hồi gần như tức thì
@@ -514,6 +592,7 @@ async function qlvbPollTelegram() {
   if (!cfg.enabled || !cfg.token || !cfg.chatId) return;
   qlvbPolling = true;
   try {
+    await qlvbSetCommands(cfg).catch(e => console.warn('[QLVBĐH] setMyCommands:', e));
     const until = Date.now() + 50000;
     while (Date.now() < until) {
       const st = await qlvbGetState();
