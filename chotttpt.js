@@ -546,11 +546,15 @@
     const busyUi = on => { ['.ct-go', '.ct-plan', '.ct-load', '.ct-check'].forEach(s => { $(s).disabled = on; }); $('.ct-stop').disabled = !on; };
 
     // <option> nhân viên đang hoạt động; người cùng khoa với các nhóm đứng trước
-    const staffOptions = sel => {
+    // khoa chính = khoa của đa số người trong các nhóm (Khoa YHCT-PHCN)
+    const mainKhoa = () => {
       const kc = {};
       cfg.groups.forEach(g => g.staff.forEach(id => { const k = staffOf(id)?.khoa; if (k) kc[k] = (kc[k] || 0) + 1; }));
-      const mainK = Object.entries(kc).sort((a, b) => b[1] - a[1])[0]?.[0];
-      return (staffCache || []).slice().sort((a, b) => (b.khoa === mainK) - (a.khoa === mainK) || a.ten.localeCompare(b.ten, 'vi'))
+      return Object.entries(kc).sort((a, b) => b[1] - a[1])[0]?.[0];
+    };
+    const staffOptions = (sel, onlyMain) => {
+      const mainK = mainKhoa();
+      return (staffCache || []).filter(s => !onlyMain || !mainK || s.khoa === mainK).sort((a, b) => (b.khoa === mainK) - (a.khoa === mainK) || a.ten.localeCompare(b.ten, 'vi'))
         .map(s => `<option value="${esc(s.id)}"${s.id === sel ? ' selected' : ''}>${esc(s.ten)}${s.cd ? ' - ' + esc(s.cd) : ''}</option>`).join('');
     };
     // Người làm hôm nay (tick/bỏ tick)
@@ -560,9 +564,10 @@
       $('.ct-staff').innerHTML = cfg.groups.map(g => {
         // nhóm làm theo mẻ (sắc thuốc): chọn NGƯỜI TRỰC trong toàn bộ nhân viên đang hoạt động
         if (isMe(g)) {
+          // chỉ nhân viên đang hoạt động của khoa (YHCT-PHCN)
           const truc = cfg.truc && isActive(cfg.truc) ? cfg.truc : (g.staff.find(isActive) || '');
-          return `<div><i>${esc(g.ten)} - người trực:</i> <select class="ct-truc" title="Ai trực hôm nay thì người đó đứng tên sắc thuốc">
-            <option value="">-- chọn người trực --</option>${staffOptions(truc)}</select></div>`;
+          return `<div><i>${esc(g.ten)} - người trực:</i> <select class="ct-truc" title="Ai trực hôm nay thì người đó đứng tên sắc thuốc (nhân viên của khoa)">
+            <option value="">-- chọn người trực --</option>${staffOptions(truc, true)}</select></div>`;
         }
         return `<div><i>${esc(g.ten)}:</i> ${g.staff.length ? g.staff.map(id => !isActive(id) ? `<s class="ct-muted" title="${esc(staffName(id))} - không còn hoạt động trong DM nhân viên, không được xếp">${esc(shortName(id))}</s>`
           : `<label title="${esc(staffName(id))}"><input type="checkbox" data-p="${esc(id)}"${off.has(id) ? '' : ' checked'}>${esc(shortName(id))}</label>` +
