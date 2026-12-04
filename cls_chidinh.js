@@ -196,11 +196,13 @@
   }
   const sameDoctor = (x, bs) => (x.NGUOI_CHI_DINH != null && String(x.NGUOI_CHI_DINH) !== '')
     ? String(x.NGUOI_CHI_DINH) === bs.ma : (!!bs.ten && norm(x.TEN_NHANVIEN) === norm(bs.ten));
-  // Khoa / phòng của danh sách BN đang xem (lấy từ lần HIS tải danh sách; dự phòng: ô chọn trên trang)
-  function khoaPhong() {
+  // Tất cả khoa của viện (ô chọn khoa trên trang) + khoa đang xem. HIS không lọc theo `maphong` nên chỉ cần mã khoa
+  function allKhoa() {
+    const set = new Map();
+    for (const id of ['danhmuc_phongban', 'khoabs']) for (const o of Array.from($id(id)?.options || [])) if (/^\d+$/.test(o.value)) set.set(o.value, o.text.trim());
     const u = performance.getEntriesByType('resource').map(e => e.name).filter(n => /noitru_danhsachbenhnhantheokhoa/.test(n)).pop();
-    if (u) { try { const q = new URL(u).searchParams; if (q.get('phongban') && q.get('maphong')) return { pb: q.get('phongban'), mp: q.get('maphong') }; } catch (_) {} }
-    return { pb: $id('danhmuc_phongban')?.value || $id('khoabs')?.value || '', mp: $id('tenphongbenh')?.value || '' };
+    if (u) { try { const pb = new URL(u).searchParams.get('phongban'); if (pb && !set.has(pb)) set.set(pb, 'khoa đang xem'); } catch (_) {} }
+    return [...set.keys()];
   }
   const P_ALL = '&_search=false&rows=1000000&page=1&sidx=&sord=asc';
   const CLS_EPS = ['noitru_xetnghiem_ds_phieuxetnghiem_svv', 'noitru_cdha_ds_phieu_svv', 'noitru_ttpt_ds_phieu_svv'];
@@ -217,14 +219,16 @@
       jobs.push(() => getJson(`${ep}?url=${conv([stt, b.sttBenhan, b.sttDot, DVTT, ymd, b.svv, b.dt])}${P_ALL}`).catch(() => []));
     return (await pool(jobs, 6)).flat();
   }
-  // Các BN KHÁC trong khoa (mới vào, có giường, không giường, đã chuyển): phiếu CLS ngày `ngay` của cùng bác sĩ
+  // Các BN KHÁC của MỌI khoa (mới vào, có giường, không giường, đã chuyển): phiếu CLS ngày `ngay` của cùng bác sĩ
+  // (Danh sách BN của HIS không có BN đã ra viện -> không quét được BN đã ra viện)
   async function otherPatientsTimes(ngay, self, bs) {
-    const d = parseDmy(ngay), kp = khoaPhong();
-    if (!d || !kp.pb || !kp.mp) return { list: [], err: 'không xác định được khoa/phòng' };
+    const d = parseDmy(ngay), khoas = allKhoa();
+    if (!d || !khoas.length) return { list: [], err: 'không đọc được danh sách khoa' };
     const ymd = ymdOf(d);
     const bns = new Map();
-    for (const tt of ['0', '1', '2', '8']) {
-      const rows = await getJson(`noitru_danhsachbenhnhantheokhoa?phongban=${encodeURIComponent(kp.pb)}&tt=${tt}&dvtt=${DVTT}&maphong=${encodeURIComponent(kp.mp)}${P_ALL}`).catch(() => []);
+    const lists = await pool(khoas.flatMap(pb => ['0', '1', '2', '8'].map(tt => () =>
+      getJson(`noitru_danhsachbenhnhantheokhoa?phongban=${encodeURIComponent(pb)}&tt=${tt}&dvtt=${DVTT}&maphong=0${P_ALL}`).catch(() => []))), 6);
+    for (const rows of lists) {
       for (const b of rows) {
         const key = `${b.STT_BENHAN}|${b.STT_DOTDIEUTRI}`;
         if (b.STT_BENHAN && key !== self) bns.set(key, { sttBenhan: b.STT_BENHAN, sttDot: b.STT_DOTDIEUTRI || '1', svv: b.SOVAOVIEN, dt: b.SOVAOVIEN_DT, ten: b.TEN_BENH_NHAN || b.TEN_BENH_NHAN_HT || '' });
@@ -238,10 +242,20 @@
     for (const { b, stts } of pdts.filter(x => x.stts.length)) {
       for (const x of await clsOfPatient(b, stts, ymd)) if (sameDoctor(x, bs)) list.push({ x, ten: b.ten });
     }
-    return { list, nBn: bns.size };
+    return { list, nBn: bns.size, nKhoa: khoas.length };
+  }
+  // Bộ nhớ tạm cho bảng (đổi phiếu / mở lại bảng không quét lại liên tục); lúc bấm Chỉ định luôn quét mới
+  const otherCache = new Map();
+  async function otherTimesCached(ngay, self, bs, fresh) {
+    const key = `${ngay}|${self}|${bs.ma}`;
+    const c = otherCache.get(key);
+    if (!fresh && c && Date.now() - c.t < 180000) return c.v;
+    const v = await otherPatientsTimes(ngay, self, bs);
+    otherCache.set(key, { t: Date.now(), v });
+    return v;
   }
   // -> Map phút -> mô tả. BN này: tránh MỌI phiếu CLS; BN khác: tránh phiếu của CÙNG bác sĩ đang đăng nhập
-  async function usedTimes(ngay, withOthers = true) {
+  async function usedTimes(ngay, fresh = false, withOthers = true) {
     const c = ctx(), k = patientKeys();
     const d = parseDmy(ngay);
     const used = new Map();
@@ -262,9 +276,9 @@
       if (!bs.ma && !bs.ten) used.info = 'không xác định được bác sĩ đăng nhập -> chỉ tránh trùng trong BN này';
       else {
         try {
-          const o = await otherPatientsTimes(ngay, `${k.sttBenhan}|${k.sttDot}`, bs);
+          const o = await otherTimesCached(ngay, `${k.sttBenhan}|${k.sttDot}`, bs, fresh);
           if (o.err) used.info = o.err + ' -> chỉ tránh trùng trong BN này';
-          else { o.list.forEach(({ x, ten }) => put(x, `BN ${ten}: `)); used.info = `đã quét ${o.nBn} BN khác của khoa (${bs.ten || bs.ma})`; }
+          else { o.list.forEach(({ x, ten }) => put(x, `BN ${ten}: `)); used.info = `đã quét ${o.nBn} BN khác của ${o.nKhoa} khoa, BS ${bs.ten || bs.ma}; không gồm BN đã ra viện`; }
         } catch (e) { used.info = 'lỗi quét BN khác: ' + e.message; }
       }
     }
@@ -442,7 +456,9 @@
     const pt = ctx();
     // Giờ chỉ định cho các phiếu CLS MỚI: bắt đầu từ giờ bạn nhập (trống -> gợi ý), mỗi phiếu sau +1 phút, bỏ qua phút đã dùng
     const ngay = ngayOf(stt);
-    const used = await usedTimes(ngay);
+    setStatus('Đang quét giờ chỉ định của bác sĩ trên các khoa...');
+    const used = await usedTimes(ngay, true);
+    setStatus('');
     if (used.size) log(`Giờ đã dùng ngày ${ngay} (BN này + BN khác cùng bác sĩ): ${[...used.keys()].sort((a, b) => a - b).map(fmtMin).join(', ')}`);
     if (used.info) log(`  (${used.info})`);
     let next = toMin(opt.gio);
@@ -531,7 +547,7 @@
         <span class="cl-hint">(chung: mỗi phòng/loại 1 phiếu - HIS bắt buộc tách XN / Siêu âm / X quang / TT / PT...; tick "riêng" ở từng DV để tách)</span><br>
         <label class="cl-gopl"><input type="checkbox" class="cl-gop"> Thêm vào phiếu CLS đã có của phiếu điều trị (cùng phòng/loại, chưa có kết quả) thay vì tạo phiếu mới</label><br>
         Giờ chỉ định: <input type="time" class="cl-gio" step="60"> <button type="button" class="cl-sug" title="Gợi ý: giờ lập tờ điều trị + 5 phút, tránh phút đã có phiếu CLS">Gợi ý</button>
-        <span class="cl-hint">phiếu mới sau +1 phút; tự né phút đã có CLS của BN này và phút bác sĩ đang đăng nhập đã chỉ định cho BN khác trong khoa; thêm vào phiếu cũ giữ giờ cũ</span><br>
+        <span class="cl-hint">phiếu mới sau +1 phút; tự né phút đã có CLS của BN này và phút bác sĩ đang đăng nhập đã chỉ định cho BN khác ở mọi khoa; thêm vào phiếu cũ giữ giờ cũ</span><br>
         <span class="cl-used"></span>
         Khi HIS hỏi (đã chỉ định trong ngày, còn thời hạn, vượt số lần...): <select class="cl-pol">
           <option value="wait">Dừng chờ tôi chọn trên HIS</option><option value="ok">Tự bấm Tiếp tục</option></select>
@@ -602,10 +618,16 @@
         ` | BS này với BN khác: <span title="${esc(oth.map(k => usedNow.get(k)).join('\n'))}">${oth.length ? esc(oth.map(fmtMin).join(', ')) : 'chưa có'}</span>` +
         (usedNow.info ? ` <span class="cl-hint">(${esc(usedNow.info)})</span>` : '') + `${clash}<br>` : '';
     };
-    const fillSuggest = async () => {
+    let sugSeq = 0;
+    const fillSuggest = async fresh => {
       const stt = $('.cl-pdt').value;
       if (!stt) { usedNow = new Map(); showUsed(); return; }
-      try { usedNow = await usedTimes(ngayOf(stt)); } catch (_) { usedNow = new Map(); }
+      const seq = ++sugSeq;
+      $('.cl-used').innerHTML = 'Đang quét giờ chỉ định của bác sĩ trên các khoa...<br>';
+      let u;
+      try { u = await usedTimes(ngayOf(stt), fresh === true); } catch (_) { u = new Map(); }
+      if (seq !== sugSeq) return; // đã đổi phiếu trong lúc quét
+      usedNow = u;
       const m = suggestTime(stt, usedNow);
       if (m != null) $('.cl-gio').value = fmtMin(m);
       showUsed();
@@ -646,7 +668,7 @@
     $('.cl-q').addEventListener('input', renderRes);
     $('.cl-type').addEventListener('change', renderRes);
     $('.cl-pdt').addEventListener('change', () => { disarm(); fillSuggest(); });
-    $('.cl-sug').addEventListener('click', fillSuggest);
+    $('.cl-sug').addEventListener('click', () => fillSuggest(true));
     $('.cl-gio').addEventListener('input', () => { disarm(); showUsed(); });
     $('.cl-res').addEventListener('click', e => {
       const it = e.target.closest('.cl-it');
