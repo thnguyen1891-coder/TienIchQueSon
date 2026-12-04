@@ -580,6 +580,71 @@
     return sv;
   }
 
+  // ---- Mẫu "Trình tự thủ thuật phẫu thuật" theo từng dịch vụ (học từ các ca đã chốt) ----
+  // Lưu trên máy: { MA_DV: { ten, html, n (số ca dùng đúng mẫu này), total (số ca đã chốt), empty, tu, den } }
+  const MAU_KEY = 'chotTtptMau';
+  let mauCache = {};
+  const loadMau = () => new Promise(res => { try { chrome.storage.local.get(MAU_KEY, r => { mauCache = (r && r[MAU_KEY]) || {}; res(mauCache); }); } catch (_) { res(mauCache); } });
+  const saveMau = () => { try { chrome.storage.local.set({ [MAU_KEY]: mauCache }); } catch (_) {} };
+  try { chrome.storage.onChanged.addListener((ch, area) => { if (area === 'local' && ch[MAU_KEY]) mauCache = ch[MAU_KEY].newValue || {}; }); } catch (_) {}
+  loadMau();
+  // Xem mẫu trong bảng: bỏ script / thuộc tính sự kiện / javascript: (chỉ để hiển thị; khi điền vẫn dùng nguyên mẫu)
+  const safeHtml = h => String(h || '').replace(/<\s*(script|iframe|object|embed|style)[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|iframe|object|embed)[^>]*>/gi, '').replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '').replace(/javascript:/gi, '');
+  const plainLen = h => String(h || '').replace(/<[^>]*>|&nbsp;|\s/g, '').length;
+  // Đọc các ca ĐÃ chốt từ ngày `tu` đến `den` (cả viện), mỗi dịch vụ lấy nội dung trình tự dùng NHIỀU NHẤT (giữ nguyên định dạng)
+  async function learnMau(tu, den, log, prog) {
+    const by = {};
+    const days = [];
+    for (let d = new Date(tu + 'T00:00:00'); d <= new Date(den + 'T00:00:00'); d.setDate(d.getDate() + 1))
+      days.push(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+    let n = 0;
+    for (let di = 0; di < days.length; di++) {
+      if (stop) break;
+      const iso = days[di];
+      const bns = await dsBenhNhan(iso, '1').catch(() => []);
+      const seen = new Set();
+      await pool(bns.map(r => async () => {
+        const svs = await dsDichVu(r, 1).catch(() => []);
+        for (const s of svs) {
+          const key = `${r.SO_PHIEU}|${s.MA_DV}`;
+          if (seen.has(key)) continue; seen.add(key);
+          const kq = await ketQua(r, s.MA_DV).catch(() => null);
+          if (!kq || !kq.GIOPTTT_KT1) continue;
+          n++;
+          const md = String(s.MA_DV);
+          const o = by[md] = by[md] || { ten: s.TEN_DV || s.TEN_DV_HT || '', total: 0, empty: 0, txt: {} };
+          o.total++;
+          const t = String(kq.TRINHTU_TT_PT || '').trim();
+          if (!plainLen(t)) { o.empty++; continue; }
+          o.txt[t] = (o.txt[t] || 0) + 1;
+        }
+      }), 6);
+      prog && prog(di + 1, days.length, n);
+    }
+    let k = 0;
+    for (const [md, o] of Object.entries(by)) {
+      const top = Object.entries(o.txt).sort((a, b) => b[1] - a[1])[0];
+      if (!top) continue;
+      mauCache[md] = { ten: o.ten, html: top[0], n: top[1], total: o.total, empty: o.empty, kieu: Object.keys(o.txt).length, tu, den };
+      k++;
+    }
+    saveMau();
+    return { n, k, by };
+  }
+  // Cầu nối sang chotttpt_main.js (MAIN world) để đọc/ghi CKEditor "trinhtupttt"
+  let mainSeq = 0;
+  const mainCall = (cmd, extra = {}, timeout = 5000) => new Promise((res, rej) => {
+    const id = `ct${++mainSeq}_${Date.now()}`;
+    const on = e => {
+      if (e.source !== window || !e.data || e.data.__chotTtptRe !== id) return;
+      window.removeEventListener('message', on); clearTimeout(t); res(e.data);
+    };
+    const t = setTimeout(() => { window.removeEventListener('message', on); rej(new Error('Không gọi được ô soạn thảo trình tự (tải lại trang)')); }, timeout);
+    window.addEventListener('message', on);
+    window.postMessage(Object.assign({ __chotTtpt: cmd, id }, extra), '*');
+  });
+
   async function chotOne(x, dmy, log) {
     const j = x.j;
     let sv = await openBn(j, dmy);
@@ -604,6 +669,18 @@
     setVal('ngaypttt', dmy); setVal('giopttt', `${hm(x.bd)}:00`);
     setVal('thoigiankt', dmy); setVal('giokt', `${hm(x.kt)}:00`);
     setVal('ma_bacsipttt', x.p); setVal('bacsipttt', staffName(x.p));
+    // Trình tự thủ thuật: ô đang trống + có mẫu của dịch vụ -> điền nguyên mẫu (không ghi đè nội dung đã có)
+    let filled = false;
+    const mau = cfg.dienTrinhTu !== false && mauCache[j.madv];
+    if (mau && mau.html) {
+      try {
+        const cur = await mainCall('getTrinhTu');
+        if (!plainLen(cur.html)) {
+          const r = await mainCall('setTrinhTu', { html: mau.html });
+          if (r.ok) filled = true; else log(`  ⚠ Không điền được trình tự: ${r.err || '?'}`);
+        }
+      } catch (e) { log(`  ⚠ Không điền được trình tự: ${e.message}`); }
+    }
     await sleep(200);
     $id('luu_tt').click();
     const msgs = await collectPopups(/cập nhật thành công/i, 10000);
@@ -615,6 +692,7 @@
     const kq = await ketQua(j.bn, j.madv).catch(() => null);
     const okT = kq && kq.GIOPTTT_1 && kq.GIOPTTT_1.slice(0, 5) === hm(x.bd) && kq.GIOPTTT_KT1 && kq.GIOPTTT_KT1.slice(0, 5) === hm(x.kt);
     if (!okT) log(`  ⚠ Đọc lại chưa thấy đúng giờ (${kq ? `${kq.GIOPTTT_1}-${kq.GIOPTTT_KT1}` : 'không đọc được'}) - kiểm tra tay`);
+    if (filled && kq && !plainLen(kq.TRINHTU_TT_PT)) log('  ⚠ Đã điền trình tự nhưng đọc lại chưa thấy lưu - kiểm tra tay');
     return msgs.filter(t => !/cập nhật thành công/i.test(t));
   }
 
@@ -737,6 +815,12 @@
           <td><input type="number" data-r="${i}" data-f="dur" value="${r.dur}"></td><td><input type="number" data-r="${i}" data-f="nghi" value="${r.nghi}"></td>
           <td><select data-r="${i}" data-f="group">${cfg.groups.map(g => `<option value="${g.id}"${g.id === r.group ? ' selected' : ''}>${esc(g.ten)}</option>`).join('')}</select></td>
           <td><input data-r="${i}" data-f="tu" value="${esc(r.tu || '')}" placeholder="${esc(cfg.sang[0])}"></td></tr>`).join('')}</table>
+        <div class="cf-mau"><b>📝 Trình tự thủ thuật:</b>
+          <label title="Khi chốt: ô 'Trình tự thủ thuật phẫu thuật' đang trống thì điền nguyên mẫu của dịch vụ đó"><input type="checkbox" class="cf-dientt"${cfg.dienTrinhTu !== false ? ' checked' : ''}> Tự điền khi chốt</label>
+          · học từ <input type="date" class="cf-mtu" value="2026-11-01"> đến <input type="date" class="cf-mden" value="${(() => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })()}">
+          <button type="button" class="cf-mlearn" title="Đọc các ca đã chốt trong khoảng ngày, mỗi dịch vụ lấy nội dung trình tự dùng nhiều nhất">Học mẫu</button>
+          <button type="button" class="cf-mview">Xem mẫu (${Object.keys(mauCache).length})</button></div>
+        <div class="cf-mlist" style="display:none"></div>
         <div class="cf-btns"><button type="button" class="cf-learn" title="Đọc các ca đã chốt 3 ngày gần nhất: ai làm nhóm nào, dùng máy nào">📚 Học từ lịch sử</button>
           <button type="button" class="cf-json">Nâng cao (JSON)</button> <button type="button" class="cf-reset">Mặc định</button></div>
         <textarea class="cf-jtxt" style="display:none"></textarea>`;
@@ -751,6 +835,8 @@
       const t = e.target;
       if (t.classList.contains('cf-sau')) cfg.sauChiDinh = Math.max(1, +t.value || 8);
       else if (t.classList.contains('cf-bn')) cfg.cachBN = Math.max(0, +t.value || 0);
+      else if (t.classList.contains('cf-dientt')) cfg.dienTrinhTu = t.checked;
+      else if (t.classList.contains('cf-mtu') || t.classList.contains('cf-mden')) return;
       else if (t.classList.contains('cf-t')) {
         if (toMin(t.value) == null) { t.value = ''; return; }
         const k = t.dataset.k; (k.startsWith('sang') ? cfg.sang : cfg.chieu)[+k.slice(-1)] = t.value.trim();
@@ -770,7 +856,26 @@
     $('.ct-cfg').addEventListener('click', async e => {
       const t = e.target;
       if (t.dataset.rm) { const g = groupOf(t.dataset.g); if (g) g.staff = g.staff.filter(x => x !== t.dataset.rm); saveCfg(); renderCfg(); renderStaff(); }
-      else if (t.classList.contains('cf-json')) { const a = $('.cf-jtxt'); a.style.display = a.style.display === 'none' ? 'block' : 'none'; a.value = JSON.stringify(cfg, null, 1); }
+      else if (t.classList.contains('cf-mview')) {
+        const box = $('.cf-mlist');
+        if (box.style.display === 'block') { box.style.display = 'none'; return; }
+        const list = Object.entries(mauCache).sort((a, b) => b[1].total - a[1].total);
+        box.innerHTML = list.length ? list.map(([md, m]) => `<details><summary><b>${esc(m.ten)}</b> <small>(mã ${esc(md)} · mẫu dùng ${m.n}/${m.total} ca${m.kieu > 1 ? `, có ${m.kieu} kiểu nội dung` : ''}${m.empty ? `, ${m.empty} ca để trống` : ''})</small></summary><div class="cf-mhtml">${safeHtml(m.html)}</div></details>`).join('')
+          : '<i>Chưa có mẫu - bấm "Học mẫu".</i>';
+        box.style.display = 'block';
+      } else if (t.classList.contains('cf-mlearn')) {
+        if (running) return;
+        const tu = $('.cf-mtu').value, den = $('.cf-mden').value;
+        if (!tu || !den || tu > den) { status('Chọn khoảng ngày học mẫu (từ <= đến).'); return; }
+        running = true; stop = false; busyUi(true); t.disabled = true;
+        try {
+          log(`📝 Học mẫu trình tự thủ thuật ${tu} -> ${den} (cả viện)...`);
+          const r = await learnMau(tu, den, log, (a, b, n) => status(`Đang đọc ngày ${a}/${b} - ${n} ca đã chốt...`));
+          const noTxt = Object.values(r.by).filter(o => !Object.keys(o.txt).length).map(o => o.ten);
+          log(`✅ Đọc ${r.n} ca đã chốt: có mẫu cho ${r.k} dịch vụ.${noTxt.length ? ` Dịch vụ chưa từng ghi trình tự: ${noTxt.join(', ')}.` : ''}`);
+          status(''); renderCfg();
+        } catch (err) { log('❌ ' + err.message); } finally { running = false; busyUi(false); t.disabled = false; }
+      } else if (t.classList.contains('cf-json')) { const a = $('.cf-jtxt'); a.style.display = a.style.display === 'none' ? 'block' : 'none'; a.value = JSON.stringify(cfg, null, 1); }
       else if (t.classList.contains('cf-reset')) {
         if (!t.dataset.armed) { t.dataset.armed = '1'; t.textContent = 'Bấm lại để về mặc định'; setTimeout(() => { delete t.dataset.armed; t.textContent = 'Mặc định'; }, 5000); return; }
         cfg = JSON.parse(JSON.stringify(DEFAULT_CFG)); saveCfg(); renderCfg(); renderStaff();
@@ -1127,6 +1232,10 @@
     #bhyt-ttpt-panel .ct-tb tr.ct-msg td { color: #c62828; font-size: 11px; white-space: normal; border-bottom: 1px solid #eee; }
     #bhyt-ttpt-panel .ct-tb select { font: 12px Arial; max-width: 130px; }
     #bhyt-ttpt-panel .ct-bd { width: 42px; font: 12px Arial; }
+    #bhyt-ttpt-panel .cf-mau { margin: 4px 0; }
+    #bhyt-ttpt-panel .cf-mau input[type=date] { font: 12px Arial; }
+    #bhyt-ttpt-panel .cf-mlist { max-height: 30vh; overflow: auto; border: 1px solid #cfe3e0; padding: 4px; background: #fff; }
+    #bhyt-ttpt-panel .cf-mhtml { border-left: 3px solid #80cbc4; margin: 2px 0 6px 6px; padding: 2px 6px; font-size: 12px; }
     #bhyt-ttpt-panel .ct-mayrpt { display: none; overflow: auto; max-height: 32vh; padding: 4px 10px; border-bottom: 1px solid #ddd; background: #fbfefd; }
     #bhyt-ttpt-panel .ct-mayhead { display: flex; gap: 6px; align-items: baseline; margin-bottom: 3px; }
     #bhyt-ttpt-panel .ct-mayx { margin-left: auto; cursor: pointer; }
