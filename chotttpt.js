@@ -871,7 +871,7 @@
         dl(new Blob([lib.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), fname);
       } else {
         const csv = aoa(byTime).map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
-        dl(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), fname.replace(/xlsx$/, 'csv'));
+        dl(new Blob([String.fromCharCode(0xFEFF) + csv], { type: 'text/csv;charset=utf-8' }), fname.replace(/xlsx$/, 'csv'));
       }
       status(`Đã xuất ${list.length} dịch vụ ra ${fname}.`);
     });
