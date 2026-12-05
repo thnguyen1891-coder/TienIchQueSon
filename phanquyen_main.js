@@ -90,7 +90,14 @@
   };
   // Nhóm menu cấp 1 không dùng: luôn bỏ chọn ở mọi vị trí
   const GROUP_OFF = /^(an toàn thực phẩm|chăm sóc sức kh(ỏe|oẻ)|danh mục|danh mục ytcs|dân số|quản lý hsskcn|quản lý y tế|tiêm chủng)$/i;
-  Object.values(POLICY).forEach(p => { p.deny = [[GROUP_OFF, A], ...(p.deny || [])]; });
+  Object.entries(POLICY).forEach(([id, p]) => {
+    // Vị trí Dược: vẫn được danh mục liên quan dược (thuốc, vật tư, bài thuốc, kho, nhà SX/cung cấp)
+    const off = id === 'DUOC'
+      ? [[/^(an toàn thực phẩm|chăm sóc sức kh(ỏe|oẻ)|danh mục ytcs|dân số|quản lý hsskcn|quản lý y tế|tiêm chủng)$/i, A],
+         [/^danh mục$/i, /^(?!.*(dược|thuốc|vật tư|(^|\s)kho(\s|$)|nhà sản xuất|nhà cung cấp|nước sản xuất)).*|phân quyền/i]]
+      : [[GROUP_OFF, A]];
+    p.deny = [...off, ...(p.deny || [])];
+  });
   const clean = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const groupOf = n => clean(n.getLevel() === 1 ? n.title : n.parent.title);
   const hit = (rules, n) => (rules || []).some(([g, t]) => g.test(groupOf(n)) && t.test(clean(n.title)));
