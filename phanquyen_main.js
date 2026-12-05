@@ -36,11 +36,24 @@
   // người dùng tự chọn tài khoản bên trái rồi bấm "Cập nhật" của HIS để lưu.
   const ROLES = [
     { id: 'CNTT', label: 'Công nghệ thông tin', re: /(^|\s)it(\s|$)|công nghệ|cntt|kỹ sư/i },
+    { id: 'DDT', label: 'Điều dưỡng trưởng', cv: /đdt|điều dưỡng trưởng/i }, // theo chức vụ (TEN_CHUCVU)
     { id: 'DD', label: 'Điều dưỡng', re: /điều dưỡng|cđđd|hộ sinh/i },
     { id: 'BS', label: 'Bác sĩ', re: /bác sĩ|y sĩ/i },
     { id: 'KT', label: 'Kế toán', re: /kế toán/i },
     { id: 'DUOC', label: 'Dược', re: /dược/i }
   ];
+  // Mỗi tài khoản thuộc đúng 1 vị trí: chức vụ ĐDT trước, sau đó theo chức danh
+  function roleOfRow(r) {
+    const cv = String(r.TEN_CHUCVU || ''), cd = String(r.TEN_CHUCDANH || '');
+    const x = ROLES.find(o => (o.cv && o.cv.test(cv)) || (o.re && o.re.test(cd)));
+    return x ? x.id : null;
+  }
+
+  // ---------- Mẫu tự rà soát (người dùng tự lưu) ----------
+  // Lưu trong localStorage của trình duyệt này; có Xuất / Nhập file để dùng trên máy khác.
+  const SAVE_KEY = 'bhyt_pq_presets';
+  const loadSaved = () => { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') || {}; } catch (_) { return {}; } };
+  const storeSaved = o => localStorage.setItem(SAVE_KEY, JSON.stringify(o));
   // ---------- Luật an toàn thông tin áp lên mẫu học được ----------
   // Nguyên tắc: quyền tối thiểu + phân tách nhiệm vụ (quản trị / thu tiền / kho / chuyên môn).
   // deny: [nhóm menu cấp 1, tên menu] -> bỏ khỏi mẫu. keep: chức năng chuyên môn luôn tích (nếu có trên cây).
@@ -88,6 +101,13 @@
     KT: { deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...KHO_DUOC, [/^danh mục$/i, /^dm - dược|bài thuốc|giới hạn chỉ định|tương tác/i]] },
     DUOC: { deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...THU_TIEN] }
   };
+  // Điều dưỡng trưởng: như Điều dưỡng + quản lý thuốc/vật tư khoa, tổng hợp dự trù - hoàn trả, báo cáo khoa
+  POLICY.DDT = {
+    deny: POLICY.DD.deny,
+    keep: [...POLICY.DD.keep,
+      [/^nội trú$/i, /dự trù|hoàn trả|thống kê xuất nhập tồn khoa phòng|^quản lý suất ăn/i],
+      [/^dược$/i, /^nhận dược \(khoa phòng dự trù\)$|^xem tồn kho/i]]
+  };
   // Nhóm menu cấp 1 không dùng: luôn bỏ chọn ở mọi vị trí
   const GROUP_OFF = /^(an toàn thực phẩm|chăm sóc sức kh(ỏe|oẻ)|danh mục|danh mục ytcs|dân số|quản lý hsskcn|quản lý y tế|tiêm chủng)$/i;
   Object.entries(POLICY).forEach(([id, p]) => {
@@ -123,7 +143,7 @@
   async function presetOf(role) {
     if (presetCache[role.id]) return presetCache[role.id];
     const perms = await loadAllPerms();
-    const users = activeRows.filter(r => role.re.test(String(r.TEN_CHUCDANH || '')) && (perms[r.MA_NHANVIEN] || []).length);
+    const users = activeRows.filter(r => roleOfRow(r) === role.id && (perms[r.MA_NHANVIEN] || []).length);
     const freq = {};
     users.forEach(u => new Set(perms[u.MA_NHANVIEN]).forEach(k => { freq[k] = (freq[k] || 0) + 1; }));
     const keys = Object.keys(freq).filter(k => freq[k] * 2 >= users.length);
@@ -135,65 +155,165 @@
     const s = qbar && qbar.querySelector('.pq-qmsg');
     if (s) { s.textContent = msg; s.style.color = color || '#334155'; }
   }
-  async function applyRole(role, btn) {
-    let mt = null;
-    try { mt = window.jQuery('#tree_menu').fancytree('getTree'); } catch (_) {}
+  let curRole = null;
+  const menuTree = () => { try { return window.jQuery('#tree_menu').fancytree('getTree'); } catch (_) { return null; } };
+  // Tích đúng tập lá "on(node)" trên cây menu rồi phát 1 sự kiện select cho HIS cập nhật biến "menu"
+  function tickTree(mt, on) {
+    try { mt.clearFilter(); } catch (_) {}
+    mt.visit(node => { node.setSelected(false, { noEvents: true }); });
+    let n = 0, last = null;
+    mt.visit(node => {
+      if (node.hasChildren()) return;
+      if (on(node)) { node.setSelected(true, { noEvents: true }); n++; last = node; }
+    });
+    if (last) { last.setSelected(false, { noEvents: true }); last.setSelected(true); }
+    mt.visit(node => { if (node.getLevel() === 1) node.setExpanded(false); });
+    return n;
+  }
+  const fmtTime = t => { try { return new Date(t).toLocaleString('vi-VN'); } catch (_) { return ''; } };
+
+  async function applyRole(role, btn, forceAuto) {
+    const mt = menuTree();
     if (!mt) { setQ('Chưa tải xong cây menu.', '#b91c1c'); return; }
+    curRole = role;
     qbar.querySelectorAll('button').forEach(b => { b.disabled = true; });
-    setQ(permCache ? 'Đang chọn...' : 'Đang đọc quyền hiện có của các tài khoản (lần đầu, vài giây)...');
+    const msg = qbar.querySelector('.pq-qmsg');
+    if (msg) msg.title = '';
     try {
-      const p = await presetOf(role);
-      if (!p.users || !p.keys.length) { setQ(`Không có tài khoản active nào chức danh "${role.label}" để làm mẫu.`, '#b91c1c'); return; }
-      try { mt.clearFilter(); } catch (_) {}
-      const want = new Set(p.keys);
-      const pol = POLICY[role.id] || {};
-      let n = 0;
-      const removed = [], added = [];
-      mt.visit(node => { node.setSelected(false, { noEvents: true }); });
-      let last = null;
-      mt.visit(node => {
-        if (node.hasChildren()) return;
-        let on = want.has(String(node.key));
-        if (on && hit(pol.deny, node)) { on = false; removed.push(groupOf(node) + ' › ' + clean(node.title)); }
-        if (!on && hit(pol.keep, node) && !hit(pol.deny, node)) { on = true; added.push(groupOf(node) + ' › ' + clean(node.title)); }
-        if (on) { node.setSelected(true, { noEvents: true }); n++; last = node; }
-      });
-      // Gọi 1 sự kiện select để HIS cập nhật biến "menu" (danh sách sẽ gửi khi bấm Cập nhật)
-      if (last) { last.setSelected(false, { noEvents: true }); last.setSelected(true); }
-      mt.visit(node => { if (node.getLevel() === 1) node.setExpanded(false); });
-      qbar.querySelectorAll('button').forEach(b => { b.classList.toggle('pq-on', b === btn); });
-      setQ(`Đã tích ${n} menu theo mẫu ${role.label} (học từ ${p.users} tài khoản đang dùng` +
-        (removed.length ? `, bỏ ${removed.length} quyền vượt mức` : '') + (added.length ? `, thêm ${added.length} chức năng chuyên môn` : '') +
-        `). Chọn người dùng bên trái, xem lại rồi bấm "Cập nhật".`, '#047857');
-      const msg = qbar.querySelector('.pq-qmsg');
-      if (msg) msg.title = (removed.length ? 'Đã bỏ (vượt quyền):\n- ' + removed.join('\n- ') : '') +
-        (added.length ? (removed.length ? '\n\n' : '') + 'Đã thêm (chuyên môn cần có):\n- ' + added.join('\n- ') : '');
-      if (removed.length || added.length) console.log('[BHYT phân quyền nhanh]', role.label, { removed, added });
+      const saved = loadSaved()[role.id];
+      if (saved && Array.isArray(saved.keys) && !forceAuto) {
+        const want = new Set(saved.keys.map(String));
+        const n = tickTree(mt, node => want.has(String(node.key)));
+        const viol = [];
+        mt.visit(node => { if (!node.hasChildren() && want.has(String(node.key)) && hit((POLICY[role.id] || {}).deny, node)) viol.push(groupOf(node) + ' › ' + clean(node.title)); });
+        setQ(`Đã tích ${n} menu theo MẪU BẠN ĐÃ LƯU cho ${role.label} (lưu lúc ${fmtTime(saved.at)})` +
+          (viol.length ? `; lưu ý: ${viol.length} quyền nằm ngoài luật an toàn thông tin (rê chuột để xem)` : '') +
+          '. Chọn người dùng bên trái, xem lại rồi bấm "Cập nhật".', viol.length ? '#b45309' : '#047857');
+        if (msg && viol.length) msg.title = 'Ngoài luật an toàn thông tin (bạn đã chủ động giữ):\n- ' + viol.join('\n- ');
+      } else {
+        setQ(permCache ? 'Đang chọn...' : 'Đang đọc quyền hiện có của các tài khoản (lần đầu, vài giây)...');
+        const p = await presetOf(role);
+        if (!p.users || !p.keys.length) { setQ(`Không có tài khoản active nào thuộc vị trí "${role.label}" để làm mẫu. Bạn tự tích quyền rồi bấm "Lưu làm mẫu".`, '#b91c1c'); tickTree(mt, () => false); return; }
+        const want = new Set(p.keys);
+        const pol = POLICY[role.id] || {};
+        const removed = [], added = [];
+        const n = tickTree(mt, node => {
+          let on = want.has(String(node.key));
+          if (on && hit(pol.deny, node)) { on = false; removed.push(groupOf(node) + ' › ' + clean(node.title)); }
+          if (!on && hit(pol.keep, node) && !hit(pol.deny, node)) { on = true; added.push(groupOf(node) + ' › ' + clean(node.title)); }
+          return on;
+        });
+        setQ(`Đã tích ${n} menu theo mẫu tự động ${role.label} (học từ ${p.users} tài khoản đang dùng` +
+          (removed.length ? `, bỏ ${removed.length} quyền vượt mức` : '') + (added.length ? `, thêm ${added.length} chức năng chuyên môn` : '') +
+          '). Rà soát, chỉnh tích rồi bấm "Lưu làm mẫu" để dùng lần sau; bấm "Cập nhật" để cấp cho người dùng đã chọn.', '#047857');
+        if (msg) msg.title = (removed.length ? 'Đã bỏ (vượt quyền):\n- ' + removed.join('\n- ') : '') +
+          (added.length ? (removed.length ? '\n\n' : '') + 'Đã thêm (chuyên môn cần có):\n- ' + added.join('\n- ') : '');
+      }
+      qbar.querySelectorAll('button[data-role]').forEach(b => { b.classList.toggle('pq-on', b === btn); });
     } catch (e) {
       setQ('Lỗi: ' + String(e.message || e), '#b91c1c');
     } finally {
       qbar.querySelectorAll('button').forEach(b => { b.disabled = false; });
+      refreshTools();
     }
   }
+
+  function saveCurrent() {
+    const mt = menuTree();
+    if (!mt || !curRole) { setQ('Bấm chọn 1 vị trí trước, rồi rà soát cây menu và bấm Lưu.', '#b91c1c'); return; }
+    const keys = [];
+    mt.visit(node => { if (!node.hasChildren() && node.isSelected()) keys.push(String(node.key)); });
+    if (!keys.length) { setQ('Cây menu chưa tích quyền nào - không lưu.', '#b91c1c'); return; }
+    const all = loadSaved();
+    // HIS ghi đè Date.now -> lấy giờ từ performance
+    all[curRole.id] = { keys, at: new Date(performance.timeOrigin + performance.now()).toISOString(), n: keys.length };
+    storeSaved(all);
+    setQ(`Đã lưu ${keys.length} quyền làm mẫu riêng cho ${curRole.label}. Lần sau bấm ${curRole.label} sẽ tích đúng bộ quyền này.`, '#047857');
+    refreshTools();
+  }
+  function resetCurrent() {
+    if (!curRole) return;
+    const all = loadSaved();
+    delete all[curRole.id];
+    storeSaved(all);
+    const btn = qbar.querySelector(`button[data-role="${curRole.id}"]`);
+    applyRole(curRole, btn, true);
+  }
+  function exportSaved() {
+    const all = loadSaved();
+    if (!Object.keys(all).length) { setQ('Chưa có mẫu nào được lưu để xuất.', '#b91c1c'); return; }
+    const blob = new Blob([JSON.stringify({ type: 'bhyt-phanquyen-mau', dvtt, presets: all }, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'mau_phanquyen_' + dvtt + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  function importSaved(file) {
+    const rd = new FileReader();
+    rd.onload = () => {
+      try {
+        const j = JSON.parse(rd.result);
+        const pre = j && j.presets;
+        if (!pre || typeof pre !== 'object') throw new Error('File không đúng định dạng mẫu phân quyền');
+        const all = loadSaved();
+        let c = 0;
+        ROLES.forEach(r => { if (pre[r.id] && Array.isArray(pre[r.id].keys)) { all[r.id] = { keys: pre[r.id].keys.map(String), at: pre[r.id].at || '', n: pre[r.id].keys.length }; c++; } });
+        storeSaved(all);
+        setQ(`Đã nhập ${c} mẫu từ file.`, '#047857');
+        refreshTools();
+      } catch (e) { setQ('Nhập mẫu lỗi: ' + String(e.message || e), '#b91c1c'); }
+    };
+    rd.readAsText(file);
+  }
+  // Cập nhật dấu ★ trên nút vị trí đã có mẫu riêng + trạng thái các nút công cụ
+  function refreshTools() {
+    if (!qbar) return;
+    const all = loadSaved();
+    qbar.querySelectorAll('button[data-role]').forEach(b => {
+      const r = ROLES.find(x => x.id === b.dataset.role);
+      b.textContent = (all[r.id] ? '★ ' : '') + r.label;
+      b.title = all[r.id] ? `Đang dùng mẫu bạn đã lưu (${all[r.id].n || all[r.id].keys.length} quyền)` : 'Mẫu tự động (học từ tài khoản đang dùng + luật an toàn thông tin)';
+    });
+    const sv = qbar.querySelector('.pq-save'), rs = qbar.querySelector('.pq-reset');
+    if (sv) { sv.disabled = !curRole; sv.textContent = curRole ? `💾 Lưu làm mẫu "${curRole.label}"` : '💾 Lưu làm mẫu'; }
+    if (rs) rs.style.display = curRole && all[curRole.id] ? '' : 'none';
+  }
+
   function addQuickBar() {
     const host = document.getElementById('tree_menu');
     if (!host || document.getElementById('bhyt-pq-quick')) return;
     qbar = document.createElement('div');
     qbar.id = 'bhyt-pq-quick';
     qbar.style.cssText = 'margin:4px 0;padding:5px 6px;font-size:12px;background:#eef4fb;border:1px solid #cddcee;border-radius:4px;color:#0a3f72';
+    const bs = 'margin:2px 3px 2px 0;padding:2px 8px;font-size:12px;border:1px solid #9bb6d8;border-radius:4px;background:#fff;color:#0a3f72;cursor:pointer';
     qbar.innerHTML = '<b>Phân quyền nhanh:</b> ' + ROLES.map(r =>
-      `<button type="button" data-role="${r.id}" style="margin:2px 3px 2px 0;padding:2px 8px;font-size:12px;border:1px solid #9bb6d8;border-radius:4px;background:#fff;color:#0a3f72;cursor:pointer">${r.label}</button>`).join('') +
-      '<div class="pq-qmsg" style="margin-top:3px;color:#64748b">Bấm 1 vị trí để tích sẵn bộ quyền thường dùng của vị trí đó (chưa lưu).</div>';
+      `<button type="button" data-role="${r.id}" style="${bs}">${r.label}</button>`).join('') +
+      `<div style="margin-top:3px"><button type="button" class="pq-save" style="${bs}">💾 Lưu làm mẫu</button>` +
+      `<button type="button" class="pq-reset" style="${bs};display:none">↺ Bỏ mẫu đã lưu (về tự động)</button>` +
+      `<button type="button" class="pq-export" style="${bs}">Xuất mẫu</button>` +
+      `<button type="button" class="pq-import" style="${bs}">Nhập mẫu</button>` +
+      '<input type="file" class="pq-file" accept=".json,application/json" style="display:none"></div>' +
+      '<div class="pq-qmsg" style="margin-top:3px;color:#64748b">Bấm 1 vị trí để tích sẵn bộ quyền (chưa lưu lên HIS). Tự rà soát rồi bấm "Lưu làm mẫu" để lần sau dùng đúng bộ quyền của bạn.</div>';
     const st = document.createElement('style');
-    st.textContent = '#bhyt-pq-quick button.pq-on{background:#0d4f8b!important;color:#fff!important;border-color:#0d4f8b!important}#bhyt-pq-quick button:disabled{opacity:.6;cursor:wait}';
+    st.textContent = '#bhyt-pq-quick button.pq-on{background:#0d4f8b!important;color:#fff!important;border-color:#0d4f8b!important}#bhyt-pq-quick button:disabled{opacity:.6;cursor:default}#bhyt-pq-quick .pq-save:not(:disabled){border-color:#047857!important;color:#047857!important;font-weight:600}';
     qbar.appendChild(st);
     host.parentNode.insertBefore(qbar, host);
     qbar.addEventListener('click', e => {
-      const b = e.target.closest('button[data-role]');
+      const b = e.target.closest('button');
       if (!b) return;
-      const role = ROLES.find(r => r.id === b.dataset.role);
-      if (role) applyRole(role, b);
+      if (b.dataset.role) { const role = ROLES.find(r => r.id === b.dataset.role); if (role) applyRole(role, b); return; }
+      if (b.classList.contains('pq-save')) saveCurrent();
+      else if (b.classList.contains('pq-reset')) resetCurrent();
+      else if (b.classList.contains('pq-export')) exportSaved();
+      else if (b.classList.contains('pq-import')) qbar.querySelector('.pq-file').click();
     });
+    qbar.querySelector('.pq-file').addEventListener('change', e => {
+      const f = e.target.files && e.target.files[0];
+      if (f) importSaved(f);
+      e.target.value = '';
+    });
+    refreshTools();
   }
 
   function setBar(html) {
