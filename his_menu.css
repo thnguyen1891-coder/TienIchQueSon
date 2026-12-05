@@ -1,0 +1,84 @@
+/* Giao diện thanh menu chính VNPT HIS (chỉ đổi CSS, không đổi cấu trúc / sự kiện của HIS).
+   HIS: .menu-container > .menu_mega > ul > li (mục chính, bấm để mở) > ul (bảng menu con: cột > ul > li > a). */
+html body .menu-container {
+  background: linear-gradient(180deg, #0d4f8b 0%, #0a3f72 100%);
+  font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 13px;
+  box-shadow: 0 2px 8px rgba(2, 32, 71, .25);
+  border-bottom: 3px solid #f2a900;
+  position: relative;
+  z-index: 9990;
+}
+html body .menu_mega > ul { padding: 4px 8px; }
+html body .menu_mega > ul > li {
+  background: transparent;
+  margin: 2px 1px;
+  border-radius: 6px;
+  transition: background-color .15s;
+}
+html body .menu_mega > ul > li > a {
+  padding: 8px 12px;
+  font-weight: 600;
+  letter-spacing: .1px;
+  color: #eaf3ff;
+  border-radius: 6px;
+  position: relative;
+}
+html body .menu_mega > ul > li:hover { background: rgba(255, 255, 255, .14); }
+html body .menu_mega > ul > li:hover > a { color: #fff; }
+html body .menu_mega > ul > li > a::after {
+  content: "";
+  position: absolute; left: 12px; right: 12px; bottom: 3px;
+  height: 2px; border-radius: 2px;
+  background: #f2a900;
+  transform: scaleX(0);
+  transition: transform .15s;
+}
+html body .menu_mega > ul > li:hover > a::after { transform: scaleX(1); }
+
+/* Bảng menu con */
+html body .menu_mega > ul > li > ul {
+  background: #fff;
+  padding: 16px 20px 10px;
+  border-top: 3px solid #f2a900;
+  border-radius: 0 0 10px 10px;
+  box-shadow: 0 14px 34px rgba(15, 35, 70, .28);
+  margin-top: 0;
+}
+html body .menu_mega > ul > li > ul > li { padding: 0 14px 12px 0; box-sizing: border-box; }
+/* Tiêu đề cột */
+html body .menu_mega > ul > li > ul > li > a {
+  color: #0a3f72;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .3px;
+  padding: 4px 0 6px;
+  width: 100%;
+  border-bottom: 2px solid #dbe7f5;
+}
+/* Mục trong cột */
+html body .menu_mega > ul > li > ul > li > ul { margin-top: 6px; }
+html body .menu_mega > ul > li > ul > li > ul > li { padding: 0; font-size: 13px; }
+html body .menu_mega > ul > li > ul > li > ul > li a {
+  color: #1f2d3d;
+  font-weight: normal;
+  padding: 5px 8px;
+  width: auto;
+  border-radius: 5px;
+  border-left: 3px solid transparent;
+  transition: background-color .12s, color .12s;
+}
+html body .menu_mega > ul > li > ul > li > ul > li a:hover {
+  color: #0a3f72;
+  background: #e8f1fc;
+  border-left-color: #f2a900;
+}
+/* Kiểu menu con hẹp (normal-sub) */
+html body .menu_mega > ul > li > ul.normal-sub { padding: 8px 10px; border-radius: 0 0 10px 10px; }
+html body .menu_mega > ul > li > ul.normal-sub > li { padding: 0; }
+html body .menu_mega > ul > li > ul.normal-sub > li a {
+  color: #1f2d3d; font-weight: normal; text-transform: none; letter-spacing: 0;
+  padding: 7px 10px; border: 0; border-radius: 5px; font-size: 13px;
+}
+html body .menu_mega > ul > li > ul.normal-sub > li a:hover { background: #e8f1fc; color: #0a3f72; }
