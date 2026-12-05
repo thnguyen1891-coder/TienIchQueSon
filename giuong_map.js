@@ -1216,5 +1216,43 @@
     }
   }
 
+  // ---------- Buồng bệnh mặc định ----------
+  // Ô chọn buồng ở trang và ô "Phòng bệnh" trong form cấp giường / cấp giường ban ngày (CV 3176)
+  // mặc định chọn buồng nội trú (HIS luôn để mục đầu tiên, thường là phòng khám).
+  const DEF_ROOM_RE = /^BUỒNG BỆNH YHCT$/i;
+  const roomOpt = sel => sel && Array.from(sel.options).find(o => DEF_ROOM_RE.test(o.text.normalize('NFC').replace(/\s+/g, ' ').trim()));
+  function defaultRooms() {
+    // Danh sách BN: chọn 1 lần lúc mở trang rồi tải lại danh sách; người dùng đổi tay sau đó thì giữ nguyên
+    const main = document.getElementById('tenphongbenh');
+    const mo = roomOpt(main);
+    if (mo && main.value !== mo.value) {
+      main.value = mo.value;
+      main.dispatchEvent(new Event('change', { bubbles: true }));
+      try { if (typeof window.load_dsbenhnhan === 'function') window.load_dsbenhnhan(); else document.getElementById('lammoi').click(); } catch (_) {}
+    }
+    // Form cấp giường: HIS nạp lại danh sách phòng mỗi lần mở form (empty + append), để mục đầu.
+    // Chỉ đổi khi ô đang ở mục đầu (HIS chưa nạp phòng của dòng giường cũ) → gọi lại onchange để nạp giường theo buồng.
+    ['cg_phongbenh_cv3176', 'cgbn_phongbenh_cv3176'].forEach(id => {
+      const sel = document.getElementById(id);
+      if (!sel || sel.__bhytDefRoom) return;
+      sel.__bhytDefRoom = true;
+      let tm = null;
+      new MutationObserver(() => {
+        clearTimeout(tm);
+        tm = setTimeout(() => {
+          const o = roomOpt(sel);
+          if (!o || sel.value === o.value || sel.selectedIndex > 0) return;
+          sel.value = o.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }, 250);
+      }).observe(sel, { childList: true });
+    });
+  }
+  const tRoom = setInterval(() => {
+    if (!jq() || !document.getElementById('list_benhnhan') || !document.getElementById('tenphongbenh')) return;
+    clearInterval(tRoom);
+    setTimeout(defaultRooms, 800);
+  }, 700);
+
   const t = setInterval(() => { if (jq() && document.getElementById('list_benhnhan')) { buildUi(); clearInterval(t); } }, 1500);
 })();
