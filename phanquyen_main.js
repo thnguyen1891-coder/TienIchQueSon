@@ -88,6 +88,9 @@
     KT: { deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...KHO_DUOC, [/^danh mục$/i, /^dm - dược|bài thuốc|giới hạn chỉ định|tương tác/i]] },
     DUOC: { deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...THU_TIEN] }
   };
+  // Nhóm menu cấp 1 không dùng: luôn bỏ chọn ở mọi vị trí
+  const GROUP_OFF = /^(an toàn thực phẩm|chăm sóc sức kh(ỏe|oẻ)|danh mục|danh mục ytcs|dân số|quản lý hsskcn|quản lý y tế|tiêm chủng)$/i;
+  Object.values(POLICY).forEach(p => { p.deny = [[GROUP_OFF, A], ...(p.deny || [])]; });
   const clean = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const groupOf = n => clean(n.getLevel() === 1 ? n.title : n.parent.title);
   const hit = (rules, n) => (rules || []).some(([g, t]) => g.test(groupOf(n)) && t.test(clean(n.title)));
