@@ -34,17 +34,24 @@
   // Bộ quyền mẫu của mỗi vị trí = các menu mà >= 50% tài khoản đang active cùng chức danh đang có
   // (đọc quyền bằng xemquyen_nguoidung - chỉ đọc). Bấm nút chỉ TÍCH SẴN cây "Tên menu";
   // người dùng tự chọn tài khoản bên trái rồi bấm "Cập nhật" của HIS để lưu.
+  // Nhận diện vị trí (xét theo thứ tự): kp = khoa/phòng của tài khoản, cv = chức vụ, re = chức danh,
+  // khoa = điều kiện khoa đi kèm chức danh. Thứ tự nút trên thanh = thứ tự hiển thị (order).
   const ROLES = [
-    { id: 'CNTT', label: 'Công nghệ thông tin', re: /(^|\s)it(\s|$)|công nghệ|cntt|kỹ sư/i },
-    { id: 'DDT', label: 'Điều dưỡng trưởng', cv: /đdt|điều dưỡng trưởng/i }, // theo chức vụ (TEN_CHUCVU)
-    // Điều dưỡng làm ở Khoa Khám bệnh (theo khoa của tài khoản trên cây "Tên người dùng")
+    { id: 'CNTT', label: 'Công nghệ thông tin', kp: /công nghệ thông tin/i, re: /(^|\s)it(\s|$)|cntt/i },
+    { id: 'BGD', label: 'Ban giám đốc', kp: /ban giám đốc/i, cv: /giám đốc/i },
+    { id: 'KHNV', label: 'Kế hoạch - Nghiệp vụ', kp: /kế hoạch/i },
+    { id: 'KT', label: 'Kế toán', kp: /tài chính|kế toán/i, re: /kế toán/i },
+    { id: 'DUOC', label: 'Dược', kp: /^khoa dược/i, re: /dược/i },
+    { id: 'KSNK', label: 'KSNK - Dinh dưỡng', kp: /kiểm soát nhiễm khuẩn/i },
+    { id: 'DDT', label: 'Điều dưỡng trưởng', cv: /đdt|điều dưỡng trưởng/i },
+    { id: 'XN', label: 'Xét nghiệm', re: /xét nghiệm/i },
+    { id: 'CDHA', label: 'Chẩn đoán hình ảnh', re: /x.?quang|chẩn đoán hình ảnh|cđha/i },
+    { id: 'VLTL', label: 'VLTL - PHCN', re: /vltl|vật lý trị liệu|phục hồi chức năng/i },
     { id: 'DDPK', label: 'Điều dưỡng PK', re: /điều dưỡng|cđđd|hộ sinh/i, khoa: /khám bệnh/i },
     { id: 'DD', label: 'Điều dưỡng', re: /điều dưỡng|cđđd|hộ sinh/i },
-    { id: 'BS', label: 'Bác sĩ', re: /bác sĩ|y sĩ/i },
-    { id: 'XN', label: 'Xét nghiệm', re: /xét nghiệm/i },
-    { id: 'KT', label: 'Kế toán', re: /kế toán/i },
-    { id: 'DUOC', label: 'Dược', re: /dược/i }
+    { id: 'BS', label: 'Bác sĩ', re: /bác sĩ|y sĩ/i }
   ];
+  const ORDER = ['BS', 'DDT', 'DD', 'DDPK', 'XN', 'CDHA', 'VLTL', 'DUOC', 'KT', 'KHNV', 'KSNK', 'BGD', 'CNTT'];
   // Khoa của từng tài khoản: lấy từ nhóm cha trên cây người dùng của HIS
   let khoaMap = null;
   function khoaOf(manv) {
@@ -58,7 +65,8 @@
   // Mỗi tài khoản thuộc đúng 1 vị trí (xét theo thứ tự ROLES): chức vụ ĐDT trước, rồi chức danh (+ khoa nếu có)
   function roleOfRow(r) {
     const cv = String(r.TEN_CHUCVU || ''), cd = String(r.TEN_CHUCDANH || '');
-    const x = ROLES.find(o => (o.cv && o.cv.test(cv)) || (o.re && o.re.test(cd) && (!o.khoa || o.khoa.test(khoaOf(r.MA_NHANVIEN)))));
+    const kp = khoaOf(r.MA_NHANVIEN);
+    const x = ROLES.find(o => (o.kp && o.kp.test(kp)) || (o.cv && o.cv.test(cv)) || (o.re && o.re.test(cd) && (!o.khoa || o.khoa.test(kp))));
     return x ? x.id : null;
   }
 
@@ -89,72 +97,109 @@
   ];
   // Xuất / nhập / duyệt kho dược: chỉ Dược
   const KHO_DUOC = [[/^dược$/i, /^xuất|^nhập|^nhận dược|^duyệt|^chuyển kho|^trả thuốc|^nghiệp vụ dược|^dự trù dược từ/i]];
+  // Quyền cơ bản ai cũng cần
+  const CO_BAN = [
+    [/^hệ thống$/i, /^đổi mật khẩu$|^thiết lập phòng$/i],
+    [/ký số/i, /^đăng nhập smartca$|^danh sách phiếu ký số smartca$|^cấu hình ký số$/i]
+  ];
+  const BAO_CAO_ALL = [[/^báo cáo$/i, A], [/^báo cáo nội trú$/i, A]];
+  // Mỗi vị trí: deny = bỏ khỏi mẫu; keep = luôn tích (thắng deny); only = KHÔNG dùng mẫu học được, chỉ tích keep
   const POLICY = {
-    CNTT: { deny: [...THU_TIEN, [/ký số/i, /^đăng nhập smartca|^danh sách phiếu ký số/i]] },
+    // Bác sĩ: nhiều chức năng nhất - toàn bộ chuyên môn lâm sàng + CLS + báo cáo; không quản trị / thu tiền / kho dược
     BS: {
-      deny: [...ADMIN_ONLY, ...THU_TIEN, ...KHO_DUOC, [/^danh mục$/i, A]],
-      keep: [
-        [/^tiếp nhận$/i, /cấp cứu|giấy chứng sinh/i],
-        [/^khám bệnh$/i, /^khám bệnh (ngoại trú|cấp cứu)$/i],
-        [/^nội trú$/i, /^khám bệnh nội trú$|^hồ sơ bệnh án$|^sổ y lệnh$|^kiểm tra bảng kê nội trú$|^xem tồn kho - khoa phòng$/i],
-        [/^cận lâm sàng$/i, /^thủ thuật phẩu thuật|^mẫu trình tự thủ thuật/i],
-        [/ký số/i, /^hồ sơ bệnh án điện tử$|^đăng nhập smartca$|^danh sách phiếu ký số smartca$|^cấu hình ký số$/i],
-        [/^hệ thống$/i, /^đổi mật khẩu$|^thiết lập phòng$/i]
-      ]
+      deny: [...ADMIN_ONLY, ...THU_TIEN, ...KHO_DUOC],
+      keep: [...CO_BAN, ...BAO_CAO_ALL,
+        [/^tiếp nhận$/i, A], [/^khám bệnh$/i, A], [/^nội trú$/i, A], [/^cận lâm sàng$/i, A],
+        [/ký số/i, /^hồ sơ bệnh án điện tử$|^đồng bộ bệnh án/i],
+        [/^viện phí$/i, /^kiểm tra bảng kê|^bảng kê chi phí/i],
+        [/^dược$/i, /^xem tồn kho|^tồn kho|^thẻ kho/i]]
     },
+    // Điều dưỡng trưởng: kiểm soát toàn khoa - toàn bộ nội trú (bệnh án, y lệnh, dự trù/hoàn trả, suất ăn, bảng kê) + báo cáo nội trú
+    DDT: {
+      deny: [...ADMIN_ONLY, ...THU_TIEN, [/^dược$/i, /^xuất|^nhập|^duyệt|^chuyển kho|^trả thuốc|^nghiệp vụ dược|^dự trù dược từ/i]],
+      keep: [...CO_BAN, [/^báo cáo nội trú$/i, A], [/^nội trú$/i, A],
+        [/^tiếp nhận$/i, /^tiếp nhận cấp cứu$/i],
+        [/ký số/i, /^hồ sơ bệnh án điện tử$|^đồng bộ bệnh án/i],
+        [/^dược$/i, /^nhận dược \(khoa phòng dự trù\)$|^xem tồn kho/i]]
+    },
+    // Điều dưỡng: chỉ làm phiếu chăm sóc (lập trong màn Khám bệnh nội trú) + ký số
     DD: {
-      deny: [...ADMIN_ONLY, ...THU_TIEN, ...KHO_DUOC, [/^danh mục$/i, A]],
-      keep: [
-        [/^tiếp nhận$/i, /^tiếp nhận (ngoại trú|cấp cứu)$/i],
-        [/^nội trú$/i, /^khám bệnh nội trú$|^tiếp nhận nội trú$|^hồ sơ bệnh án$|^sổ y lệnh|khoa phòng dự trù|khoa phòng hoàn trả|^tổng hợp (dự trù|hoàn trả)|^nhập thuốc hoàn trả|^xem tồn kho - khoa phòng$|^kiểm tra bảng kê nội trú$/i],
-        [/ký số/i, /^hồ sơ bệnh án điện tử$|^đăng nhập smartca$|^danh sách phiếu ký số smartca$|^cấu hình ký số$/i],
-        [/^hệ thống$/i, /^đổi mật khẩu$|^thiết lập phòng$/i]
-      ]
+      only: true,
+      keep: [...CO_BAN, [/^nội trú$/i, /^khám bệnh nội trú$/i]]
     },
-    KT: { deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...KHO_DUOC, [/^danh mục$/i, /^dm - dược|bài thuốc|giới hạn chỉ định|tương tác/i]] },
-    DUOC: { deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...THU_TIEN] }
+    // Điều dưỡng phòng khám: tiếp đón, đo sinh hiệu, khám sức khỏe ngoại trú
+    DDPK: {
+      only: true,
+      keep: [...CO_BAN,
+        [/^tiếp nhận$/i, /^tiếp nhận (ngoại trú|cấp cứu)$/i],
+        [/^khám bệnh$/i, /^khám bệnh (ngoại trú|cấp cứu)$|^khám sức khỏe$/i]]
+    },
+    // Xét nghiệm: thực hiện / trả kết quả xét nghiệm, sổ và báo cáo xét nghiệm
+    XN: {
+      only: true,
+      keep: [...CO_BAN, [/^cận lâm sàng$/i, /^xét nghiệm$|^sổ xn|^sổ xét nghiệm|xét nghiệm/i]]
+    },
+    // Chẩn đoán hình ảnh: X-quang, siêu âm, nội soi, điện tim - thực hiện, mẫu kết quả, sổ, báo cáo
+    CDHA: {
+      only: true,
+      keep: [...CO_BAN, [/^cận lâm sàng$/i, /cdha|chẩn đoán hình ảnh|chuẩn đoán|siêu âm|x.?quang|nội soi|điện tim/i]]
+    },
+    // VLTL - PHCN: thực hiện thủ thuật VLTL, sổ / báo cáo thủ thuật
+    VLTL: {
+      only: true,
+      keep: [...CO_BAN, [/^cận lâm sàng$/i, /thủ thuật|vltl/i]]
+    },
+    // Dược: kho dược + danh mục dược; không quản trị, không nhập liệu chuyên môn, không thu tiền
+    DUOC: { deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...THU_TIEN], keep: CO_BAN },
+    // Kế toán: thu tiền, viện phí, chốt số liệu, báo cáo; không chuyên môn, không thao tác kho
+    KT: {
+      deny: [...ADMIN_ONLY, ...CHUYEN_MON, ...KHO_DUOC],
+      keep: [...CO_BAN, [/^viện phí$/i, A]]
+    },
+    // Kế hoạch - Nghiệp vụ: giám sát hồ sơ bệnh án, bảng kê, báo cáo; không nhập liệu, không thu tiền, không kho
+    KHNV: {
+      deny: [...ADMIN_ONLY, ...THU_TIEN, ...KHO_DUOC, ...CHUYEN_MON],
+      keep: [...CO_BAN, ...BAO_CAO_ALL,
+        [/^nội trú$/i, /^hồ sơ bệnh án$|^kiểm tra bảng kê nội trú$/i],
+        [/^viện phí$/i, /^kiểm tra bảng kê/i],
+        [/ký số/i, /^hồ sơ bệnh án điện tử$/i]]
+    },
+    // KSNK - Dinh dưỡng: suất ăn, thống kê bệnh nhiễm; không nhập liệu chuyên môn
+    KSNK: {
+      only: true,
+      keep: [...CO_BAN,
+        [/^nội trú$/i, /^quản lý suất ăn$/i],
+        [/^khám bệnh$/i, /^thống kê bệnh/i]]
+    },
+    // Ban giám đốc: xem / giám sát - báo cáo, hồ sơ bệnh án; không nhập liệu, không thu tiền, không kho
+    BGD: {
+      deny: [...ADMIN_ONLY, ...THU_TIEN, ...KHO_DUOC, ...CHUYEN_MON],
+      keep: [...CO_BAN, ...BAO_CAO_ALL,
+        [/^nội trú$/i, /^hồ sơ bệnh án$/i],
+        [/ký số/i, /^hồ sơ bệnh án điện tử$/i],
+        [/^viện phí$/i, /^báo cáo|^xem/i],
+        [/^cận lâm sàng$/i, /^báo cáo/i]]
+    },
+    // CNTT: quản trị hệ thống; không thu tiền, không ký số thay người dùng
+    CNTT: { deny: [...THU_TIEN, [/ký số/i, /^đăng nhập smartca|^danh sách phiếu ký số/i]] }
   };
-  // Điều dưỡng trưởng: như Điều dưỡng + quản lý thuốc/vật tư khoa, tổng hợp dự trù - hoàn trả, báo cáo khoa
-  POLICY.DDT = {
-    deny: POLICY.DD.deny,
-    keep: [...POLICY.DD.keep,
-      [/^nội trú$/i, /dự trù|hoàn trả|thống kê xuất nhập tồn khoa phòng|^quản lý suất ăn/i],
-      [/^dược$/i, /^nhận dược \(khoa phòng dự trù\)$|^xem tồn kho/i]]
-  };
-  // Điều dưỡng phòng khám: tiếp đón, đo sinh hiệu, khám sức khỏe ngoại trú; không nhập liệu nội trú
-  POLICY.DDPK = {
-    deny: [...POLICY.DD.deny,
-      [/^nội trú$/i, /^khám bệnh nội trú|^tiếp nhận nội trú|^sổ y lệnh|dự trù|hoàn trả|^quản lý suất ăn/i]],
-    keep: [
-      [/^tiếp nhận$/i, /^tiếp nhận (ngoại trú|cấp cứu)$/i],
-      [/^khám bệnh$/i, /^khám bệnh (ngoại trú|cấp cứu)$|^khám sức khỏe$/i],
-      [/ký số/i, /^hồ sơ bệnh án điện tử$|^đăng nhập smartca$|^danh sách phiếu ký số smartca$|^cấu hình ký số$/i],
-      [/^hệ thống$/i, /^đổi mật khẩu$|^thiết lập phòng$/i]
-    ]
-  };
-  // Xét nghiệm: thực hiện / trả kết quả xét nghiệm, sổ và báo cáo xét nghiệm; không khám, không CĐHA/TTPT
-  POLICY.XN = {
-    deny: [...ADMIN_ONLY, ...THU_TIEN, ...KHO_DUOC,
-      [/^tiếp nhận$/i, A],
-      [/^khám bệnh$/i, /^khám|^thêm đoàn|^quá trình kcb/i],
-      [/^nội trú$/i, /^khám bệnh nội trú|^tiếp nhận nội trú|^hồ sơ bệnh án|^sổ y lệnh|dự trù|hoàn trả|^quản lý suất ăn/i],
-      [/^cận lâm sàng$/i, /điện tim|^cdha|^chẩn đoán hình ảnh$|^thủ thuật|^mẫu|siêu âm|x.?quang|nội soi|phẫu thuật|phẩu thuật/i]],
-    keep: [
-      [/^cận lâm sàng$/i, /^xét nghiệm$|^sổ xn|^sổ xét nghiệm|^báo cáo xét nghiệm|^báo cáo chi phí xét nghiệm/i],
-      [/ký số/i, /^đăng nhập smartca$|^danh sách phiếu ký số smartca$|^cấu hình ký số$/i],
-      [/^hệ thống$/i, /^đổi mật khẩu$|^thiết lập phòng$/i]
-    ]
-  };
-  // Nhóm menu cấp 1 không dùng: luôn bỏ chọn ở mọi vị trí
+  // Nhóm menu cấp 1 không dùng: luôn bỏ chọn ở mọi vị trí (kể cả keep)
   const GROUP_OFF = /^(an toàn thực phẩm|chăm sóc sức kh(ỏe|oẻ)|danh mục|danh mục ytcs|dân số|quản lý hsskcn|quản lý y tế|tiêm chủng)$/i;
   Object.entries(POLICY).forEach(([id, p]) => {
     // Vị trí Dược: vẫn được danh mục liên quan dược (thuốc, vật tư, bài thuốc, kho, nhà SX/cung cấp)
-    const off = id === 'DUOC'
+    p.off = id === 'DUOC'
       ? [[/^(an toàn thực phẩm|chăm sóc sức kh(ỏe|oẻ)|danh mục ytcs|dân số|quản lý hsskcn|quản lý y tế|tiêm chủng)$/i, A],
          [/^danh mục$/i, /^(?!.*(dược|thuốc|vật tư|(^|\s)kho(\s|$)|nhà sản xuất|nhà cung cấp|nước sản xuất)).*|phân quyền/i]]
       : [[GROUP_OFF, A]];
-    p.deny = [...off, ...(p.deny || [])];
   });
+  // Quyết định 1 menu lá: off > keep > deny > mẫu học được
+  function decide(pol, node, learned) {
+    if (hit(pol.off, node)) return { on: false, why: learned ? 'deny' : '' };
+    if (hit(pol.keep, node)) return { on: true, why: learned ? '' : 'add' };
+    if (pol.only) return { on: false, why: learned ? 'deny' : '' };
+    if (hit(pol.deny, node)) return { on: false, why: learned ? 'deny' : '' };
+    return { on: learned, why: '' };
+  }
   const clean = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const groupOf = n => clean(n.getLevel() === 1 ? n.title : n.parent.title);
   const hit = (rules, n) => (rules || []).some(([g, t]) => g.test(groupOf(n)) && t.test(clean(n.title)));
@@ -222,25 +267,25 @@
         const want = new Set(saved.keys.map(String));
         const n = tickTree(mt, node => want.has(String(node.key)));
         const viol = [];
-        mt.visit(node => { if (!node.hasChildren() && want.has(String(node.key)) && hit((POLICY[role.id] || {}).deny, node)) viol.push(groupOf(node) + ' › ' + clean(node.title)); });
+        mt.visit(node => { if (!node.hasChildren() && want.has(String(node.key)) && !decide(POLICY[role.id] || {}, node, true).on) viol.push(groupOf(node) + ' › ' + clean(node.title)); });
         setQ(`Đã tích ${n} menu theo MẪU BẠN ĐÃ LƯU cho ${role.label} (lưu lúc ${fmtTime(saved.at)})` +
           (viol.length ? `; lưu ý: ${viol.length} quyền nằm ngoài luật an toàn thông tin (rê chuột để xem)` : '') +
           '. Chọn người dùng bên trái, xem lại rồi bấm "Cập nhật".', viol.length ? '#b45309' : '#047857');
         if (msg && viol.length) msg.title = 'Ngoài luật an toàn thông tin (bạn đã chủ động giữ):\n- ' + viol.join('\n- ');
       } else {
+        const pol = POLICY[role.id] || {};
         setQ(permCache ? 'Đang chọn...' : 'Đang đọc quyền hiện có của các tài khoản (lần đầu, vài giây)...');
         const p = await presetOf(role);
-        if (!p.users || !p.keys.length) { setQ(`Không có tài khoản active nào thuộc vị trí "${role.label}" để làm mẫu. Bạn tự tích quyền rồi bấm "Lưu làm mẫu".`, '#b91c1c'); tickTree(mt, () => false); return; }
+        if (!pol.only && (!p.users || !p.keys.length) && !(pol.keep || []).length) { setQ(`Không có tài khoản active nào thuộc vị trí "${role.label}" để làm mẫu. Bạn tự tích quyền rồi bấm "Lưu làm mẫu".`, '#b91c1c'); tickTree(mt, () => false); return; }
         const want = new Set(p.keys);
-        const pol = POLICY[role.id] || {};
         const removed = [], added = [];
         const n = tickTree(mt, node => {
-          let on = want.has(String(node.key));
-          if (on && hit(pol.deny, node)) { on = false; removed.push(groupOf(node) + ' › ' + clean(node.title)); }
-          if (!on && hit(pol.keep, node) && !hit(pol.deny, node)) { on = true; added.push(groupOf(node) + ' › ' + clean(node.title)); }
-          return on;
+          const d = decide(pol, node, want.has(String(node.key)));
+          if (d.why === 'deny') removed.push(groupOf(node) + ' › ' + clean(node.title));
+          else if (d.why === 'add') added.push(groupOf(node) + ' › ' + clean(node.title));
+          return d.on;
         });
-        setQ(`Đã tích ${n} menu theo mẫu tự động ${role.label} (học từ ${p.users} tài khoản đang dùng` +
+        setQ(`Đã tích ${n} menu theo mẫu tự động ${role.label} (` + (pol.only ? `chỉ các chức năng được phép của vị trí; ${p.users} tài khoản đang dùng` : `học từ ${p.users} tài khoản đang dùng`) +
           (removed.length ? `, bỏ ${removed.length} quyền vượt mức` : '') + (added.length ? `, thêm ${added.length} chức năng chuyên môn` : '') +
           '). Rà soát, chỉnh tích rồi bấm "Lưu làm mẫu" để dùng lần sau; bấm "Cập nhật" để cấp cho người dùng đã chọn.', '#047857');
         if (msg) msg.title = (removed.length ? 'Đã bỏ (vượt quyền):\n- ' + removed.join('\n- ') : '') +
@@ -324,7 +369,7 @@
     qbar.id = 'bhyt-pq-quick';
     qbar.style.cssText = 'margin:4px 0;padding:5px 6px;font-size:12px;background:#eef4fb;border:1px solid #cddcee;border-radius:4px;color:#0a3f72';
     const bs = 'margin:2px 3px 2px 0;padding:2px 8px;font-size:12px;border:1px solid #9bb6d8;border-radius:4px;background:#fff;color:#0a3f72;cursor:pointer';
-    qbar.innerHTML = '<b>Phân quyền nhanh:</b> ' + ROLES.map(r =>
+    qbar.innerHTML = '<b>Phân quyền nhanh:</b> ' + ORDER.map(id => ROLES.find(r => r.id === id)).map(r =>
       `<button type="button" data-role="${r.id}" style="${bs}">${r.label}</button>`).join('') +
       `<div style="margin-top:3px"><button type="button" class="pq-save" style="${bs}">💾 Lưu làm mẫu</button>` +
       `<button type="button" class="pq-reset" style="${bs};display:none">↺ Bỏ mẫu đã lưu (về tự động)</button>` +
