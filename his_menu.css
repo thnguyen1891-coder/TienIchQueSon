@@ -116,6 +116,17 @@ html body .menu_mega > ul > li > ul:not(.normal-sub) > li > a::before {
 }
 html body .menu_mega > ul > li > ul:not(.normal-sub) > li > ul > li a:hover { border-left-color: var(--bhyt-acc); }
 
+/* Vạch ngăn giữa các cụm mục chính (chuyên môn | dự phòng - YTCS | báo cáo | quản trị) - his_menu.js gắn class bhyt-sep */
+/* Không dùng position trên <li>: bảng menu con của HIS căn theo cả thanh menu */
+html body .menu_mega > ul > li.bhyt-sep { margin-left: 16px; }
+html body .menu_mega > ul > li.bhyt-sep::before {
+  content: "";
+  float: left;
+  width: 1px; height: 20px;
+  margin: 8px 8px 0 -9px; /* nằm trong khoảng cách bên trái, không chiếm chỗ */
+  background: rgba(255, 255, 255, .4);
+}
+
 /* Biểu tượng mục chính (his_menu.js gắn class bhyt-ic + biến --bhyt-ic theo tên mục) */
 html body .menu_mega > ul > li > a.bhyt-ic { display: flex; align-items: center; gap: 6px; }
 html body .menu_mega > ul > li > a.bhyt-ic::before {

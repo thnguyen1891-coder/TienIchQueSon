@@ -37,9 +37,58 @@
   const url = k => `url("data:image/svg+xml,${encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${P[k]}</svg>`)}")`;
 
+  // ---------- Sắp xếp theo luồng nghiệp vụ ----------
+  // Cấp 1 & cấp 2 (nhóm trong bảng menu con) xếp theo: chuyên môn (tiếp nhận → khám → nội trú → CLS → dược → viện phí → ký số)
+  // → y tế dự phòng / YTCS → báo cáo → danh mục / quản trị. Cấp 3 (từng chức năng) giữ nguyên thứ tự HIS.
+  // Chỉ di chuyển các thẻ <li> có sẵn (sự kiện bấm của HIS gắn trên từng <li> nên vẫn giữ nguyên).
+  const RANK = [
+    [/báo cáo|thống kê/, 13],
+    [/tiếp nhận/, 0], [/khám/, 1], [/nội trú|điều trị|phẫu thuật|thủ thuật|giường/, 2],
+    [/cận lâm sàng|xét nghiệm|chẩn đoán hình ảnh|cđha|cdha|thăm dò/, 3],
+    [/dược|thuốc|vật tư|(^|\s)kho(\s|$)/, 4], [/viện phí|thu ngân|thanh toán|bảo hiểm|bhyt|giám định/, 5],
+    [/ký số|bệnh án điện tử|emr|hồ sơ bệnh án/, 6],
+    [/tiêm chủng/, 7], [/chăm sóc sức khỏe|sinh sản/, 8], [/hsskcn|hồ sơ sức khỏe/, 9], [/dân số/, 10],
+    [/an toàn thực phẩm/, 11], [/ytcs|y tế cơ sở|trạm y tế/, 12],
+    [/danh mục/, 14], [/quản lý y tế/, 15], [/hệ thống|quản trị|phân quyền|cấu hình|người dùng/, 16]
+  ];
+  const DEFAULT_RANK = 12.5;
+  const norm = el => (el ? el.textContent : '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+  const rankOf = t => { const h = RANK.find(([re]) => re.test(t)); return h ? h[1] : DEFAULT_RANK; };
+  const cluster = r => (r <= 6 ? 0 : r < 13 ? 1 : r === 13 ? 2 : 3);
+  const titleOf = li => norm(li.querySelector(':scope > a'));
+
+  function arrange() {
+    const top = document.querySelector('.menu_mega > ul');
+    if (!top || top.dataset.bhytSorted) return;
+    top.dataset.bhytSorted = '1';
+    const items = Array.from(top.children).filter(li => li.tagName === 'LI');
+    const ranked = items.map((li, i) => ({ li, i, r: rankOf(titleOf(li)) }))
+      .sort((a, b) => a.r - b.r || a.i - b.i);
+    let prev = null;
+    ranked.forEach(x => {
+      top.appendChild(x.li);
+      x.li.classList.toggle('bhyt-sep', prev !== null && cluster(x.r) !== prev);
+      prev = cluster(x.r);
+    });
+    // Cấp 2: nhóm trùng chủ đề với mục cấp 1 đứng đầu, còn lại theo luồng nghiệp vụ
+    ranked.forEach(x => {
+      const sub = x.li.querySelector(':scope > ul');
+      if (!sub) return;
+      const groups = Array.from(sub.children).filter(li => li.tagName === 'LI');
+      if (groups.length < 2) return;
+      const parentT = titleOf(x.li);
+      groups.map((li, i) => {
+        const t = titleOf(li);
+        const r = rankOf(t);
+        return { li, i, k: t === parentT ? -2 : r === x.r ? -1 : r };
+      }).sort((a, b) => a.k - b.k || a.i - b.i).forEach(g => sub.appendChild(g.li));
+    });
+  }
+
   function tag() {
     const items = document.querySelectorAll('.menu_mega > ul > li > a');
     if (!items.length) return false;
+    try { arrange(); } catch (_) {}
     items.forEach(a => {
       if (a.classList.contains('bhyt-ic')) return;
       const t = a.textContent.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -49,8 +98,12 @@
     });
     return true;
   }
-  if (!tag()) {
+  // Đợi trang tải xong HTML (menu đủ mục) rồi mới sắp xếp
+  const start = () => {
+    if (tag()) return;
     let n = 0;
     const iv = setInterval(() => { if (tag() || ++n > 20) clearInterval(iv); }, 500);
-  }
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  else start();
 })();
