@@ -74,6 +74,60 @@ html body .menu_mega > ul > li > ul > li > ul > li a:hover {
   background: #e8f1fc;
   border-left-color: #f2a900;
 }
+/* Nhóm menu con thành từng thẻ riêng, xếp lưới đều.
+   HIS mở bảng bằng jQuery fadeIn (gắn style="display: block") → chỉ đổi sang lưới khi đang mở,
+   lúc đóng HIS vẫn ẩn như cũ. */
+html body .menu_mega > ul > li > ul[style*="display: block"]:not(.normal-sub) {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 14px;
+  align-items: start;
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+}
+html body .menu_mega > ul > li > ul[style*="display: block"]:not(.normal-sub)::before,
+html body .menu_mega > ul > li > ul[style*="display: block"]:not(.normal-sub)::after { display: none; }
+html body .menu_mega > ul > li > ul:not(.normal-sub) > li {
+  --bhyt-acc: #1d6fd1;
+  float: none;
+  width: auto;
+  padding: 10px 12px 8px;
+  background: #f6f9fd;
+  border: 1px solid #e1eaf5;
+  border-top: 3px solid var(--bhyt-acc);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 35, 70, .06);
+}
+html body .menu_mega > ul > li > ul:not(.normal-sub) > li:nth-child(4n+2) { --bhyt-acc: #0d9488; }
+html body .menu_mega > ul > li > ul:not(.normal-sub) > li:nth-child(4n+3) { --bhyt-acc: #d97706; }
+html body .menu_mega > ul > li > ul:not(.normal-sub) > li:nth-child(4n+4) { --bhyt-acc: #7c3aed; }
+html body .menu_mega > ul > li > ul:not(.normal-sub) > li > a {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-bottom: 1px solid #dde7f3;
+}
+html body .menu_mega > ul > li > ul:not(.normal-sub) > li > a::before {
+  content: "";
+  flex: none;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--bhyt-acc);
+}
+html body .menu_mega > ul > li > ul:not(.normal-sub) > li > ul > li a:hover { border-left-color: var(--bhyt-acc); }
+
+/* Biểu tượng mục chính (his_menu.js gắn class bhyt-ic + biến --bhyt-ic theo tên mục) */
+html body .menu_mega > ul > li > a.bhyt-ic { display: flex; align-items: center; gap: 6px; }
+html body .menu_mega > ul > li > a.bhyt-ic::before {
+  content: "";
+  flex: none;
+  width: 16px; height: 16px;
+  background: #ffd36b;
+  -webkit-mask: var(--bhyt-ic) center / contain no-repeat;
+  mask: var(--bhyt-ic) center / contain no-repeat;
+}
+html body .menu_mega > ul > li:hover > a.bhyt-ic::before { background: #fff; }
+
 /* Kiểu menu con hẹp (normal-sub) */
 html body .menu_mega > ul > li > ul.normal-sub { padding: 8px 10px; border-radius: 0 0 10px 10px; }
 html body .menu_mega > ul > li > ul.normal-sub > li { padding: 0; }
