@@ -37,15 +37,28 @@
   const ROLES = [
     { id: 'CNTT', label: 'Công nghệ thông tin', re: /(^|\s)it(\s|$)|công nghệ|cntt|kỹ sư/i },
     { id: 'DDT', label: 'Điều dưỡng trưởng', cv: /đdt|điều dưỡng trưởng/i }, // theo chức vụ (TEN_CHUCVU)
+    // Điều dưỡng làm ở Khoa Khám bệnh (theo khoa của tài khoản trên cây "Tên người dùng")
+    { id: 'DDPK', label: 'Điều dưỡng PK', re: /điều dưỡng|cđđd|hộ sinh/i, khoa: /khám bệnh/i },
     { id: 'DD', label: 'Điều dưỡng', re: /điều dưỡng|cđđd|hộ sinh/i },
     { id: 'BS', label: 'Bác sĩ', re: /bác sĩ|y sĩ/i },
+    { id: 'XN', label: 'Xét nghiệm', re: /xét nghiệm/i },
     { id: 'KT', label: 'Kế toán', re: /kế toán/i },
     { id: 'DUOC', label: 'Dược', re: /dược/i }
   ];
-  // Mỗi tài khoản thuộc đúng 1 vị trí: chức vụ ĐDT trước, sau đó theo chức danh
+  // Khoa của từng tài khoản: lấy từ nhóm cha trên cây người dùng của HIS
+  let khoaMap = null;
+  function khoaOf(manv) {
+    if (!khoaMap) {
+      khoaMap = {};
+      const t = getTree();
+      if (t) t.visit(n => { if (n.getLevel() === 2 && n.parent) khoaMap[String(n.key)] = String(n.parent.title || ''); });
+    }
+    return khoaMap[String(manv)] || '';
+  }
+  // Mỗi tài khoản thuộc đúng 1 vị trí (xét theo thứ tự ROLES): chức vụ ĐDT trước, rồi chức danh (+ khoa nếu có)
   function roleOfRow(r) {
     const cv = String(r.TEN_CHUCVU || ''), cd = String(r.TEN_CHUCDANH || '');
-    const x = ROLES.find(o => (o.cv && o.cv.test(cv)) || (o.re && o.re.test(cd)));
+    const x = ROLES.find(o => (o.cv && o.cv.test(cv)) || (o.re && o.re.test(cd) && (!o.khoa || o.khoa.test(khoaOf(r.MA_NHANVIEN)))));
     return x ? x.id : null;
   }
 
@@ -107,6 +120,30 @@
     keep: [...POLICY.DD.keep,
       [/^nội trú$/i, /dự trù|hoàn trả|thống kê xuất nhập tồn khoa phòng|^quản lý suất ăn/i],
       [/^dược$/i, /^nhận dược \(khoa phòng dự trù\)$|^xem tồn kho/i]]
+  };
+  // Điều dưỡng phòng khám: tiếp đón, đo sinh hiệu, khám sức khỏe ngoại trú; không nhập liệu nội trú
+  POLICY.DDPK = {
+    deny: [...POLICY.DD.deny,
+      [/^nội trú$/i, /^khám bệnh nội trú|^tiếp nhận nội trú|^sổ y lệnh|dự trù|hoàn trả|^quản lý suất ăn/i]],
+    keep: [
+      [/^tiếp nhận$/i, /^tiếp nhận (ngoại trú|cấp cứu)$/i],
+      [/^khám bệnh$/i, /^khám bệnh (ngoại trú|cấp cứu)$|^khám sức khỏe$/i],
+      [/ký số/i, /^hồ sơ bệnh án điện tử$|^đăng nhập smartca$|^danh sách phiếu ký số smartca$|^cấu hình ký số$/i],
+      [/^hệ thống$/i, /^đổi mật khẩu$|^thiết lập phòng$/i]
+    ]
+  };
+  // Xét nghiệm: thực hiện / trả kết quả xét nghiệm, sổ và báo cáo xét nghiệm; không khám, không CĐHA/TTPT
+  POLICY.XN = {
+    deny: [...ADMIN_ONLY, ...THU_TIEN, ...KHO_DUOC,
+      [/^tiếp nhận$/i, A],
+      [/^khám bệnh$/i, /^khám|^thêm đoàn|^quá trình kcb/i],
+      [/^nội trú$/i, /^khám bệnh nội trú|^tiếp nhận nội trú|^hồ sơ bệnh án|^sổ y lệnh|dự trù|hoàn trả|^quản lý suất ăn/i],
+      [/^cận lâm sàng$/i, /điện tim|^cdha|^chẩn đoán hình ảnh$|^thủ thuật|^mẫu|siêu âm|x.?quang|nội soi|phẫu thuật|phẩu thuật/i]],
+    keep: [
+      [/^cận lâm sàng$/i, /^xét nghiệm$|^sổ xn|^sổ xét nghiệm|^báo cáo xét nghiệm|^báo cáo chi phí xét nghiệm/i],
+      [/ký số/i, /^đăng nhập smartca$|^danh sách phiếu ký số smartca$|^cấu hình ký số$/i],
+      [/^hệ thống$/i, /^đổi mật khẩu$|^thiết lập phòng$/i]
+    ]
   };
   // Nhóm menu cấp 1 không dùng: luôn bỏ chọn ở mọi vị trí
   const GROUP_OFF = /^(an toàn thực phẩm|chăm sóc sức kh(ỏe|oẻ)|danh mục|danh mục ytcs|dân số|quản lý hsskcn|quản lý y tế|tiêm chủng)$/i;
