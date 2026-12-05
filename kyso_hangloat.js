@@ -1555,7 +1555,7 @@
     // giờ trả kết quả (ngày giờ nhập kết quả trên HIS)
     const kqAt = kq.NAM && kq.THANG && kq.NGAY ? new Date(+kq.NAM, +kq.THANG - 1, +kq.NGAY, +kq.GIO || 0, +kq.PHUT || 0) : null;
     const done = kqAt && kqAt > kt ? kqAt : kt;
-    if (Date.now() < done.getTime() + 60000) return { ok: false, early: true, why: `chưa tới giờ hoàn thành (${fmtDt(done)}) - ký sau giờ này` };
+    if (Date.now() < done.getTime() + 60000) return { ok: false, early: true, at: done.getTime() + 60000, why: `chưa tới giờ hoàn thành (${fmtDt(done)}) - ký sau giờ này` };
     return { ok: true, why: `${nguoi}, kết thúc ${fmtDt(kt)}` };
   }
   async function signTtptAll(ctx, dryRun) {
@@ -1574,7 +1574,7 @@
       let r;
       if (!g.ok) {
         // không phải ca của mình -> coi như "không thuộc phạm vi" (không báo thiếu); chưa chốt / chưa tới giờ -> còn phải ký
-        r = { code: 'TTPT', result: 'skip', nodata: !!g.notMine, note: `${name}: ${g.why}` };
+        r = { code: 'TTPT', result: 'skip', nodata: !!g.notMine, early: !!g.early, at: g.at, note: `${name}: ${g.why}` };
       } else {
         ctx.log(`  TTPT: ${name} - ${g.why}`);
         try { r = await signClsRow(ctx, tr, key, name, dryRun, 'TTPT', (c, nm) => clsPlace(c, nm, TTPT_ANCHORS, TTPT_ROLE), ttptKey); }
@@ -1586,6 +1586,7 @@
       }
       results.push(r);
       ctx.log(`  TTPT: ${r.result === 'ok' ? '✅' : r.result === 'skip' ? '⏭' : '❌'} ${r.note}`);
+      if (dryRun && g.early && g.at) ctx.log(`    (ký thật + tích "chờ tới giờ": sẽ tự ký lúc ${hhmm(g.at)})`);
       if (dryRun && g.ok) break;
     }
     if (!n) {
@@ -1791,7 +1792,7 @@
       }
       if (c === 'CLS' || c === 'HSBA' || c === 'TTPT') {
         // CLS / Bệnh án / Kết quả TTPT: KHÔNG ghi nhớ "đã xong" (lượt sau vẫn kiểm tra tab), chỉ báo phiếu lỗi
-        rs.filter(r => r.code === c && !isDoneResult(r)).forEach(r => missing.push({ it: c, note: r.note }));
+        rs.filter(r => r.code === c && !isDoneResult(r)).forEach(r => missing.push({ it: c, note: r.note, early: !!r.early }));
         continue;
       }
       const r = rs.find(x => x.code === c);
@@ -1832,11 +1833,60 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
 
+  const hhmm = t => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const TTPT_WAIT_MAX_MS = 14 * 3600 * 1000; // chờ tối đa 14 giờ kể từ khi bắt đầu chờ
+  async function waitAndSignTtpt(waitQ, ui, opts, summary, missingAll) {
+    const until = Date.now() + TTPT_WAIT_MAX_MS;
+    ui.log(`⏳ Còn ${waitQ.length} BN có ca thủ thuật chưa tới giờ hoàn thành -> chờ tới giờ rồi tự ký. ` +
+      'Để mở tab HIS này, không đăng xuất, không thao tác trên tab này (bấm "Dừng" để thôi chờ).');
+    while (waitQ.length && !stopRequested) {
+      waitQ.sort((a, b) => a.at - b.at);
+      const nx = waitQ[0];
+      if (nx.at > until) { ui.log(`⏹ Ca kế tiếp (${nx.p.name} lúc ${hhmm(nx.at)}) quá thời gian chờ tối đa -> dừng chờ.`); break; }
+      if (Date.now() < nx.at) {
+        ui.status(`⏳ Chờ ký TTPT: ${waitQ.length} BN - kế tiếp ${nx.p.name} lúc ${hhmm(nx.at)} (để mở tab, không đăng xuất)`);
+        await sleep(Math.max(200, Math.min(2000, nx.at - Date.now())));
+        continue;
+      }
+      waitQ.shift();
+      // Người dùng đang mở cửa sổ Ký số -> không chen vào, thử lại sau 1 phút
+      if (findKySoScope()) {
+        ui.log(`  ${nx.p.name}: cửa sổ Ký số đang mở -> thử lại lúc ${hhmm(Date.now() + 60000)}`);
+        waitQ.push({ p: nx.p, at: Date.now() + 60000 });
+        continue;
+      }
+      ui.status(`Đang ký TTPT: ${nx.p.name}`);
+      ui.log(`⏰ ${hhmm(Date.now())} ${nx.p.name} (${nx.p.phieu}): tới giờ -> ký kết quả thủ thuật/phẫu thuật`);
+      const ctxInfo = { bkSigned: {} };
+      let rs;
+      try {
+        rs = await processPatient(nx.p, ['TTPT'], false, ui.log, { ...opts, ctxInfo });
+      } catch (err) {
+        if (err.message === 'Đã dừng') break;
+        rs = [{ code: 'TTPT', result: 'error', note: err.message }];
+        ui.log(`  ❌ ${err.message}`);
+        const ks = findKySoScope();
+        if (ks) { try { await closeKySo(ks); } catch (e2) { ui.log('  ⛔ ' + e2.message + ' -> Dừng.'); stopRequested = true; } }
+      }
+      rs.forEach(r => { summary[r.result]++; if (r.result === 'error') summary.failed.push(`${nx.p.name} - TTPT: ${r.note}`); });
+      // Thay các vị trí "chưa ký" TTPT cũ của BN này bằng kết quả mới
+      const pk = patKey(nx.p);
+      for (let i = missingAll.length - 1; i >= 0; i--) if (missingAll[i].pk === pk && missingAll[i].it === 'TTPT') missingAll.splice(i, 1);
+      recordPatient(nx.p, ['TTPT'], opts, rs, ctxInfo)
+        .forEach(m => missingAll.push({ phieu: nx.p.phieu, name: nx.p.fullName || nx.p.name, it: m.it, note: m.note, pk }));
+      const early = rs.filter(r => r.early && r.at);
+      if (early.length) waitQ.push({ p: nx.p, at: Math.min(...early.map(r => r.at)) });
+    }
+    if (stopRequested && waitQ.length) ui.log(`⛔ Thôi chờ: còn ${waitQ.length} BN có ca TTPT chưa ký.`);
+    else if (!waitQ.length) ui.log('✅ Đã ký hết các ca thủ thuật chờ tới giờ.');
+  }
+
   async function run(patients, codes, dryRun, ui, opts = {}) {
     running = true; stopRequested = false;
     ui.setRunning(true);
     const summary = { ok: 0, skip: 0, error: 0, failed: [], skippedPat: 0 };
     const missingAll = [];
+    const waitQ = [];
     try {
       const list = dryRun ? patients.slice(0, 1) : patients;
       for (let i = 0; i < list.length; i++) {
@@ -1874,10 +1924,14 @@
         }
         if (!dryRun) {
           recordPatient(p, pCodes, pOpts, rs, ctxInfo)
-            .forEach(m => missingAll.push({ phieu: p.phieu, name: p.fullName || p.name, it: m.it, note: m.note }));
+            .forEach(m => missingAll.push({ phieu: p.phieu, name: p.fullName || p.name, it: m.it, note: m.note, pk: patKey(p) }));
+          const early = rs.filter(r => r.code === 'TTPT' && r.early && r.at);
+          if (opts.waitTtpt && early.length) waitQ.push({ p, at: Math.min(...early.map(r => r.at)) });
         }
         if (dryRun || stopRequested) break;
       }
+      // Ca TTPT chưa tới giờ hoàn thành: CHỜ tới giờ rồi tự mở lại BN đó và ký (tab HIS phải để mở, giữ đăng nhập)
+      if (!dryRun && waitQ.length && !stopRequested) await waitAndSignTtpt(waitQ, ui, opts, summary, missingAll);
       if (!dryRun) {
         ui.log(`—— Kết quả: ✅ ký ${summary.ok} | ⏭ bỏ qua ${summary.skip} | ❌ lỗi ${summary.error}` +
           (summary.skippedPat ? ` | ${summary.skippedPat} BN đã ký xong từ lượt trước (không mở lại)` : ''));
@@ -2128,7 +2182,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.8)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.9)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2188,6 +2242,13 @@
           tu.value = den.value = isoOf(new Date());
           codesBox.dispatchEvent(new Event('change'));
         });
+      }
+      if (code === 'TTPT') {
+        const tw = document.createElement('div');
+        tw.className = 'ksh-roles';
+        tw.innerHTML = '<label title="Bấm Bắt đầu ký 1 lần rồi để đó: ca chưa tới giờ hoàn thành sẽ được tự ký khi tới giờ. Tab HIS phải để mở, giữ đăng nhập.">' +
+          '<input type="checkbox" class="ksh-ttwait" checked> Ca chưa tới giờ: <b>chờ tới giờ rồi tự ký</b> (để mở tab HIS)</label>';
+        codesBox.appendChild(tw);
       }
       if (code === 'HSBA') {
         // Vai trò ký vỏ bệnh án (mỗi trang 1 nhóm); mặc định: BS làm bệnh án (T2) + BS điều trị (T3)
@@ -2354,14 +2415,15 @@
       const hrolesPre = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
       const desc = codes.map(c => c === 'PDT' ? `Phiếu điều trị tạo ${ngayTxt}`
         : c === 'CLS' ? 'Cận lâm sàng (mọi phiếu chưa ký, trừ kết quả TTPT)'
-          : c === 'TTPT' ? `Kết quả thủ thuật/phẫu thuật - chỉ ca đã chốt do tài khoản ${myStaffId() || '?'} làm, sau giờ kết thúc`
+          : c === 'TTPT' ? `Kết quả thủ thuật/phẫu thuật - chỉ ca đã chốt do tài khoản ${myStaffId() || '?'} làm, sau giờ kết thúc` +
+            (panel.querySelector('.ksh-ttwait:checked') ? ' (ca chưa tới giờ: tự chờ tới giờ rồi ký - để mở tab HIS)' : '')
           : c === 'HSBA' ? `Bệnh án (${hrolesPre.map(k => HSBA_ROLES[k].label).join(' + ')})`
             : CODES[c].pdf ? `${CODES[c].label.replace(/ \(ký trên PDF\)/, '')} (${roles.map(k => BK_ROLES[k].label).join(' + ')})` : c).join(', ');
       if (!dryRun && !confirm(`Ký số ${desc} cho ${list.length} bệnh nhân?\n\nChữ ký số có giá trị pháp lý. Chỉ chọn những hồ sơ đã rà soát xong.`)) return;
       $('.ksh-log').innerHTML = '';
       const hroles = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
       if (codes.includes('HSBA') && !hroles.length) { alert('Chọn ít nhất 1 vai trò ký bệnh án.'); return; }
-      run(list, codes, dryRun, ui, { roles, tu, den, hroles, skipDone: $('.ksh-skipdone').checked });
+      run(list, codes, dryRun, ui, { roles, tu, den, hroles, skipDone: $('.ksh-skipdone').checked, waitTtpt: !!panel.querySelector('.ksh-ttwait:checked') });
     };
     $('.ksh-dry').addEventListener('click', () => start(true));
     $('.ksh-start').addEventListener('click', () => start(false));
