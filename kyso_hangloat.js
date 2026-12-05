@@ -115,6 +115,26 @@
     return t.replace(/\s+/g, ' ').trim();
   }
 
+  // Các phần tử có nút chữ khớp `re` (thứ tự trong trang). Nhanh hơn nhiều so với duyệt 'body *' + ownText
+  // trên trang ~50.000 phần tử. Người gọi vẫn tự kiểm tra lại ownText/isVisible.
+  const COMBINING_RE = /[̀-ͯ]/;
+  function textEls(doc, re) {
+    const out = new Set();
+    if (!doc || !doc.body) return [];
+    const w = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      let v = n.nodeValue;
+      if (v.length < 2 || v.length > 600) continue;
+      if (/\s\s|^\s|\s$/.test(v)) v = v.replace(/\s+/g, ' ').trim();
+      if (re.test(v) || (COMBINING_RE.test(v) && re.test(v.normalize('NFC')))) {
+        const p = n.parentElement;
+        if (p && p.tagName !== 'SCRIPT' && p.tagName !== 'STYLE') out.add(p);
+      }
+    }
+    return Array.from(out);
+  }
+
   function click(el) {
     if (!el) return;
     try { el.scrollIntoView({ block: 'nearest' }); } catch (_) {}
@@ -423,10 +443,18 @@
   // (HIS viết sai chính tả "vướt quá" -> chỉ dựa vào cụm "Số lần gửi XML"; có cả hộp SmartCA lẫn jAlert "Cảnh báo")
   const INFO_RE = /Số lần gửi XML/i;
   let lastSuccessAt = 0, lastErrorAt = 0, lastErrorMsg = '', lastNoDataAt = 0, lastLockAt = 0, lastUnlockedAt = 0, lastInfoAt = 0, lastInfoMsg = '';
+  // Trang khambenhnoitru có ~50.000 phần tử: quét 'body *' mất ~350ms mà gọi mỗi 250ms -> chiếm hết luồng chính,
+  // HIS mở trình ký chậm tới 45-60 giây. Nay: chỉ duyệt nút chữ (TreeWalker) lọc nhanh theo từ khóa, và tối đa 1 lần / 700ms.
+  const MSG_KEY_RE = /thành công|lỗi|thất bại|hết hạn|không hợp lệ|error|không có dữ liệu|không tìm thấy dữ liệu|không tải được|không có file|kh(óa|oá)|Số lần gửi XML/i;
+  const msgCandidates = doc => textEls(doc, MSG_KEY_RE);
+  let lastMsgScanAt = 0;
+  const MSG_SCAN_MS = 700;
   function handleMessageBoxes() {
     const res = { success: false, error: '' };
+    if (Date.now() - lastMsgScanAt < MSG_SCAN_MS) return res;
+    lastMsgScanAt = Date.now();
     for (const doc of allDocs()) {
-      const msgs = Array.from(doc.querySelectorAll('body *'))
+      const msgs = msgCandidates(doc)
         .filter(el => {
           if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return false;
           const t = ownText(el).normalize('NFC');
@@ -503,7 +531,7 @@
 
   // Hộp thông báo của HIS còn đang hiện không?
   function messageBoxVisible() {
-    return allDocs().some(doc => Array.from(doc.querySelectorAll('body *')).some(el =>
+    return allDocs().some(doc => textEls(doc, /Thông báo hệ thống/i).some(el =>
       /^(Thông báo hệ thống)$/i.test(ownText(el).normalize('NFC')) && isVisible(el)));
   }
 
@@ -725,7 +753,7 @@
   const shown = el => { if (!el || !isVisible(el)) return false; const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
   const pdfViewerOpen = () => shown($id('smartcav2-plugin')) && shown($id('smartcav2-plugin-button-complete-sign'));
   // Màn hình chờ của HIS ("Đang kiểm tra thông tin phiếu ký số. Vui lòng đợi...")
-  const hisLoading = () => Array.from(document.querySelectorAll('body *')).some(el =>
+  const hisLoading = () => textEls(document, /Vui lòng đợi|Đang kiểm tra thông tin phiếu|Đang thực hiện yêu cầu|Đang lấy dữ liệu/i).some(el =>
     /Vui lòng đợi|Đang kiểm tra thông tin phiếu|Đang thực hiện yêu cầu|Đang lấy dữ liệu/i.test(ownText(el)) && shown(el));
   // Trình ký PDF đã sẵn sàng: hiện khung ký, nút "Chữ ký", đã vẽ trang cuối, không còn màn hình chờ
   const pdfViewerReady = () => {
@@ -859,7 +887,7 @@
 
   // Bấm Đồng ý/OK cho hộp hỏi xác nhận có nội dung khớp `re`
   function acceptConfirm(re) {
-    const msg = Array.from(document.querySelectorAll('body *'))
+    const msg = textEls(document, re)
       .find(el => re.test(ownText(el).normalize('NFC')) && isVisible(el) && !el.closest('#bhyt-ksh-panel'));
     for (let el = msg && msg.parentElement, i = 0; el && i < 8; el = el.parentElement, i++) {
       if (el === document.body) break;
@@ -1952,7 +1980,7 @@
     if (t.checked !== on) { t.click(); await sleep(500); }
     await waitGridStable(ctx, 6000);
   }
-  const visibleText = re => Array.from(document.querySelectorAll('body *'))
+  const visibleText = re => textEls(document, re)
     .find(el => re.test(ownText(el).normalize('NFC')) && isVisible(el) && !el.closest('#bhyt-ksh-panel'));
 
   // Hủy ký XML 4750 (đang ở chế độ "Đã hoàn thành") - trả về '' nếu xong, ngược lại là lý do
@@ -2100,7 +2128,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.7)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.8)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
