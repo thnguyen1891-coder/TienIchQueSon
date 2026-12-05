@@ -300,6 +300,46 @@
     }
   }
 
+  // Tài khoản không active: thu gọn quyền - chỉ còn Hệ thống › Thông tin nhân viên.
+  // Hiện cả tài khoản không active trên cây trái, chọn hết các tài khoản đó; người dùng xem lại rồi bấm "Cập nhật".
+  async function applyInactive(btn) {
+    const mt = menuTree();
+    const ut = getTree();
+    if (!mt || !ut || !activeSet) { setQ('Chưa tải xong cây người dùng / menu.', '#b91c1c'); return; }
+    qbar.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    try {
+      curRole = null;
+      if (!showAll()) {
+        setQ('Đang hiện cả tài khoản không active...');
+        localStorage.setItem(KEY, '1');
+        await ut.reload();
+        setBar(barHtml(0));
+        khoaMap = null;
+      }
+      const t2 = getTree();
+      try { t2.clearFilter(); } catch (_) {}
+      t2.visit(n => { n.setSelected(false, { noEvents: true }); });
+      let nu = 0, lastU = null;
+      t2.visit(n => {
+        if (n.hasChildren() || n.getLevel() < 2) return;
+        if (!activeSet.has(String(n.key))) { n.setSelected(true, { noEvents: true }); nu++; lastU = n; }
+      });
+      // 1 sự kiện select để HIS cập nhật biến "nguoidung"
+      if (lastU) { lastU.setSelected(false, { noEvents: true }); lastU.setSelected(true); }
+      t2.visit(n => { if (n.getLevel() === 1) n.setExpanded(false); });
+      const n = tickTree(mt, node => groupOf(node).toLowerCase() === 'hệ thống' && /^thông tin nhân viên$/i.test(clean(node.title)));
+      qbar.querySelectorAll('button[data-role]').forEach(b => { b.classList.remove('pq-on'); });
+      btn.classList.add('pq-on');
+      if (!n) setQ('Không tìm thấy menu Hệ thống › Thông tin nhân viên trên cây.', '#b91c1c');
+      else setQ(`Đã chọn ${nu} tài khoản không active (bên trái) và chỉ tích Hệ thống › Thông tin nhân viên. Xem lại rồi bấm "Cập nhật". Nên thử trước với 1 tài khoản và bấm "Xem quyền" để chắc HIS đã thay hết quyền cũ.`, '#b45309');
+    } catch (e) {
+      setQ('Lỗi: ' + String(e.message || e), '#b91c1c');
+    } finally {
+      qbar.querySelectorAll('button').forEach(b => { b.disabled = false; });
+      refreshTools();
+    }
+  }
+
   function saveCurrent() {
     const mt = menuTree();
     if (!mt || !curRole) { setQ('Bấm chọn 1 vị trí trước, rồi rà soát cây menu và bấm Lưu.', '#b91c1c'); return; }
@@ -371,6 +411,7 @@
     const bs = 'margin:2px 3px 2px 0;padding:2px 8px;font-size:12px;border:1px solid #9bb6d8;border-radius:4px;background:#fff;color:#0a3f72;cursor:pointer';
     qbar.innerHTML = '<b>Phân quyền nhanh:</b> ' + ORDER.map(id => ROLES.find(r => r.id === id)).map(r =>
       `<button type="button" data-role="${r.id}" style="${bs}">${r.label}</button>`).join('') +
+      `<button type="button" class="pq-inactive" style="${bs};border-color:#b91c1c;color:#b91c1c" title="Chọn hết tài khoản không active bên trái, chỉ tích Hệ thống › Thông tin nhân viên">⛔ Tài khoản không active</button>` +
       `<div style="margin-top:3px"><button type="button" class="pq-save" style="${bs}">💾 Lưu làm mẫu</button>` +
       `<button type="button" class="pq-reset" style="${bs};display:none">↺ Bỏ mẫu đã lưu (về tự động)</button>` +
       `<button type="button" class="pq-export" style="${bs}">Xuất mẫu</button>` +
@@ -385,6 +426,7 @@
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.role) { const role = ROLES.find(r => r.id === b.dataset.role); if (role) applyRole(role, b); return; }
+      if (b.classList.contains('pq-inactive')) { applyInactive(b); return; }
       if (b.classList.contains('pq-save')) saveCurrent();
       else if (b.classList.contains('pq-reset')) resetCurrent();
       else if (b.classList.contains('pq-export')) exportSaved();
