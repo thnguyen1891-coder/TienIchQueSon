@@ -1256,6 +1256,32 @@
   `;
   document.documentElement.appendChild(style);
 
+  // ---------- Ctrl + S = bấm "Lưu" của hộp "Kết quả thủ thuật phẫu thuật" ----------
+  // Phím bấm trong khung soạn thảo CKEditor (iframe) không lan ra trang → gắn thêm vào document của từng iframe trong hộp.
+  let lastCtrlS = 0;
+  function onCtrlS(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || (e.code !== 'KeyS' && String(e.key).toLowerCase() !== 's')) return;
+    const dlg = $id('dialog_capnhatketquattpt');
+    const btn = $id('luu_tt');
+    if (!shown(dlg) || !shown(btn) || btn.disabled) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.repeat || performance.now() - lastCtrlS < 1500) return; // giữ phím / bấm liên tục: chỉ lưu 1 lần
+    lastCtrlS = performance.now();
+    try { if (document.activeElement && document.activeElement.blur && document.activeElement.tagName !== 'IFRAME') document.activeElement.blur(); } catch (_) {}
+    setTimeout(() => btn.click(), 50); // để ô đang gõ kịp nhận change trước khi HIS đọc giá trị
+  }
+  document.addEventListener('keydown', onCtrlS, true);
+  setInterval(() => {
+    const dlg = $id('dialog_capnhatketquattpt');
+    if (!shown(dlg)) return;
+    dlg.querySelectorAll('iframe').forEach(f => {
+      try {
+        const d = f.contentDocument;
+        if (d && !d.__bhytCtrlS) { d.__bhytCtrlS = true; d.addEventListener('keydown', onCtrlS, true); }
+      } catch (_) {}
+    });
+  }, 1000);
+
   const init = () => { if ($id('list_benhnhan') && $id('list_xn_bhyt') && $id('dialog_capnhatketquattpt') && $id('sttMayTTPT')) buildUi(); };
   init();
   const iv = setInterval(() => { init(); if ($id('bhyt-ttpt-launch')) clearInterval(iv); }, 1500);
