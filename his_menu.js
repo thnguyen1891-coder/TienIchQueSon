@@ -77,11 +77,25 @@
       const groups = Array.from(sub.children).filter(li => li.tagName === 'LI');
       if (groups.length < 2) return;
       const parentT = titleOf(x.li);
-      groups.map((li, i) => {
-        const t = titleOf(li);
+      const sameTopic = RANK.filter(([, r]) => r === x.r).map(([re]) => re);
+      const list = groups.map((li, i) => {
+        const raw = titleOf(li);
+        const m = raw.match(/^(\d+)\s*[.)]\s*/); // HIS tự đánh số nhóm: "1. Báo cáo dược" → giữ đúng số thứ tự
+        const t = m ? raw.slice(m[0].length) : raw;
         const r = rankOf(t);
-        return { li, i, k: t === parentT ? -2 : r === x.r ? -1 : r };
-      }).sort((a, b) => a.k - b.k || a.i - b.i).forEach(g => sub.appendChild(g.li));
+        // nhóm báo cáo luôn xuống cuối (trừ khi đang ở menu Báo cáo)
+        const k = t === parentT ? -2 : (r !== 13 || x.r === 13) && sameTopic.some(re => re.test(t)) ? -1 : r;
+        return { li, i, k, num: m ? +m[1] : null };
+      });
+      // Các nhóm có số thứ tự đi liền thành 1 khối, xếp theo số
+      const numbered = list.filter(g => g.num !== null);
+      if (numbered.length >= 2) {
+        const kMin = Math.min(...numbered.map(g => g.k));
+        numbered.forEach(g => { g.k = kMin; });
+      }
+      const numKey = g => (g.num === null ? -1 : g.num); // cùng mức: nhóm không số trước, rồi 1, 2, 3...
+      list.sort((a, b) => a.k - b.k || numKey(a) - numKey(b) || a.i - b.i)
+        .forEach(g => sub.appendChild(g.li));
     });
   }
 
