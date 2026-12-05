@@ -44,7 +44,7 @@
   // Vai trò ký Phiếu điều trị: lấy vai trò bác sĩ trong ô chọn của HIS (không có thì lấy vai trò đầu tiên)
   const PDT_ROLE = { label: 'Bác sĩ', optRe: /./, prefer: /bác sĩ|bác sỹ|\bBS\b/i, anyRole: true };
   // Dòng tên bác sĩ dưới y lệnh: "BSCKI.Nguyễn Văn A", "BS. ...", "BSCKII ...", "ThS.BS ..."
-  const BS_LINE = '^\\s*((Th?S|PGS|GS)\\.?\\s*)?BS(\\s*CK\\s*I{1,2})?(\\s*[.:]|\\s|$)';
+  const BS_LINE = '^\\s*((Th?S|PGS|GS)\\.?\\s*)?BS(\\s*\\.?\\s*(CK\\s*I{1,2}|YHCT|NT))*(\\s*[.:]|\\s|$)'; // BS. / BSCKI / BSCKII / BSYHCT. / BSCKI.YHCT
   // Vai trò ký trên Bảng kê: chữ trong ô chọn vai trò của HIS + tiêu đề cột ký trên bảng kê
   const BK_ROLES = {
     NV: { label: 'Nhân viên lập phiếu', optRe: /NHÂN VIÊN LẬP PHIẾU/i, anchor: 'NGƯỜI LẬP BẢNG KÊ' },
@@ -2100,7 +2100,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.6)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.7)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
