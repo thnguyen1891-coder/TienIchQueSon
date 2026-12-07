@@ -885,6 +885,34 @@
     if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
   }
 
+  // Cột "Kết quả" của dịch vụ (lưới Yêu cầu dịch vụ) = "Đã thực hiện" - giống người dùng gõ vào ô rồi Enter:
+  // HIS gửi ttpt_update_ketqua_chitiet (afterSaveCell). Ô đã có chữ thì giữ nguyên.
+  const KQ_TEXT = 'Đã thực hiện';
+  // giống hàm convertArray của trang HIS (chỉ đổi dấu cách ĐẦU TIÊN mỗi phần tử thành "+", rồi encodeURIComponent)
+  const convArr = arr => encodeURIComponent(arr.map(x => (x == null ? '' : String(x)).replace('```', '').replace(' ', '+')).join('```'));
+  async function ghiDaThucHien(j, log) {
+    const r = j.bn;
+    const find = async () => {
+      for (const da of [1, 0]) {
+        const d = (await dsDichVu(r, da).catch(() => [])).find(s => String(s.MA_DV) === j.madv);
+        if (d) return d;
+      }
+      return null;
+    };
+    const d0 = await find();
+    if (d0 && String(d0.KET_QUA || '').trim()) return; // đã có (VD "Đã thực hiện" hoặc người dùng tự ghi)
+    const body = new URLSearchParams({ url: convArr([r.SO_PHIEU, j.madv, KQ_TEXT, DVTT, r.NOITRU, r.MA_KHAM_BENH, r.STT_BENHAN, r.STT_DOTDIEUTRI, r.STT_DIEUTRI, '0']) });
+    const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 20000);
+    try {
+      const res = await fetch('ttpt_update_ketqua_chitiet', { method: 'POST', credentials: 'include', body, signal: ac.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    } catch (e) { log(`  ⚠ Chưa ghi được "${KQ_TEXT}" vào cột Kết quả: ${e.name === 'AbortError' ? 'HIS không trả lời' : e.message}`); return; }
+    finally { clearTimeout(t); }
+    const d1 = await find();
+    if (d1 && String(d1.KET_QUA || '').trim() === KQ_TEXT) log(`  ✅ Cột Kết quả: ${KQ_TEXT}`);
+    else log(`  ⚠ Đã ghi "${KQ_TEXT}" nhưng đọc lại cột Kết quả là "${(d1 && d1.KET_QUA) || ''}" - kiểm tra tay`);
+  }
+
   // HIS: "Lưu thông tin" (ttpt_update_trangthai_svv) gửi mã USER ĐĂNG NHẬP -> ghi đè TÊN thủ thuật viên của MỌI dịch vụ trong phiếu
   // thành tên user đăng nhập (mã MA_BS_PTTP giữ nguyên). Lưu lại kết quả từng dịch vụ sau đó thì tên đúng, Ngày thực hiện ngoài phiếu không đổi.
   async function luuNgayThPhieu(j, day, log) {
@@ -1619,6 +1647,7 @@
             sum.ok++;
             x.ck = false; x.doneNow = true;
             day.done.push(Object.assign({}, x.j, { p: x.p, may: x.may, bd: x.bd, kt: x.kt }));
+            await ghiDaThucHien(x.j, log).catch(e => log('  ⚠ Cột Kết quả: ' + e.message));
             await luuNgayThPhieu(x.j, day, log).catch(e => log('  ⚠ ' + e.message));
           } catch (e) {
             sum.err++; log('  ❌ ' + e.message);
