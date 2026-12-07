@@ -795,13 +795,23 @@
   }
 
   // Chọn đúng phiếu + dịch vụ ở DS chưa/đã thực hiện (phiếu chốt hết thì HIS chuyển sang "đã thực hiện")
-  async function chonDv(j, dmy) {
+  // daFirst: phiếu đã chốt hết (vừa "Lưu thông tin") -> nằm ở DS "đã thực hiện", tìm ở đó trước cho nhanh
+  async function chonDv(j, dmy, daFirst = false) {
+    const svRow = () => gridRows('list_xn_bhyt').find(t => cell(t, 'list_xn_bhyt', 'MA_DV') === j.madv);
+    // Nhanh: phiếu đang được chọn sẵn trên trang (VD ngay sau "Lưu thông tin") -> chọn dịch vụ luôn, không tải lại DS
+    if (($id('sophieu')?.value || '') === j.bn.SO_PHIEU && !gridLoading('list_xn_bhyt') && svRow()) {
+      const sv = svRow();
+      clickRow(sv);
+      if (await waitFor(() => ($id('madv')?.value || '') === j.madv, 3000)) return sv;
+    }
     const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === j.bn.SO_PHIEU);
     let tr = null;
-    for (const da of [false, true]) {
+    const order = daFirst ? [true, false] : [false, true];
+    for (const [k, da] of order.entries()) {
       await ensureList(dmy, da);
       tr = find();
-      if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), 8000); tr = find(); }
+      // DS ưu tiên chưa thấy -> làm mới chờ ngắn rồi sang DS kia; DS cuối -> chờ lâu hơn
+      if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), k ? 8000 : 3000); tr = find(); }
       if (tr) break;
     }
     if (!tr) throw new Error('Không thấy phiếu trong danh sách');
@@ -824,13 +834,13 @@
     const kq0 = await ketQua(j.bn, j.madv).catch(() => null);
     const trinh = plainLen(kq0 && kq0.TRINHTU_TT_PT) ? String(kq0.TRINHTU_TT_PT)
       : (want.mau || (cfg.dienTrinhTu !== false && mauCache[j.madv] && mauCache[j.madv].html) || '');
-    let sv = await chonDv(j, dmy);
+    let sv = await chonDv(j, dmy, !!want.daFirst);
     if (x.may && x.may !== '0' && cell(sv, 'list_xn_bhyt', 'STT_MAMAY') !== x.may) {
       setVal('sttMayTTPT', x.may);
       $id('luuMayTTPT').click();
       const m = await collectPopups(/thành công/i, 6000);
       if (!m.some(t => /thành công/i.test(t))) log(`    ⚠ Lưu máy: ${m.join(' | ') || 'không thấy phản hồi'}`);
-      sv = await chonDv(j, dmy);
+      sv = await chonDv(j, dmy, !!want.daFirst);
     }
     const dlg = $id('dialog_capnhatketquattpt');
     sv.querySelector('td:not([aria-describedby$="_cb"])').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
@@ -882,7 +892,7 @@
       log(`  🔧 ${nhan}Lưu thông tin phiếu làm HIS đổi tên thủ thuật viên thành "${ten}" -> lưu lại tên "${tenTtv}"`);
       let ok = false;
       for (let lan = 1; lan <= 2 && !ok; lan++) {
-        try { await suaKq(x, day.dmy, { tenTtv, mau: '' }, log); } catch (e) { log(`  ⚠ Lưu lại tên lỗi: ${e.message}`); }
+        try { await suaKq(x, day.dmy, { tenTtv, mau: '', daFirst: true }, log); } catch (e) { log(`  ⚠ Lưu lại tên lỗi: ${e.message}`); }
         const k2 = await ketQua(d.bn, d.madv).catch(() => null);
         ok = !!k2 && String(k2.BACSI_PTTT || '').split(':')[0].trim() === tenTtv;
       }
@@ -914,7 +924,7 @@
       const x = { j: d, p: d.p, may: d.may, bd: d.bd, kt: d.kt };
       let k2 = null;
       for (let lan = 1; lan <= 2; lan++) {
-        try { await suaKq(x, day.dmy, { tenTtv, mau: '' }, log); } catch (e) { log(`  ⚠ Lưu lại tên lỗi: ${e.message}`); }
+        try { await suaKq(x, day.dmy, { tenTtv, mau: '', daFirst: true }, log); } catch (e) { log(`  ⚠ Lưu lại tên lỗi: ${e.message}`); }
         k2 = await ketQua(d.bn, d.madv).catch(() => null);
         if (tenLuu(k2) === tenTtv) break;
       }
