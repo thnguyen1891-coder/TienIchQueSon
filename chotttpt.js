@@ -696,6 +696,24 @@
     return msgs.filter(t => !/cập nhật thành công/i.test(t));
   }
 
+  // Phiếu đã chốt hết dịch vụ -> "Ngày thực hiện" ngoài phiếu = ngày + giờ bắt đầu sớm nhất, bấm "Lưu thông tin"
+  async function luuNgayThPhieu(j, day, log) {
+    const sp = j.bn.SO_PHIEU;
+    const done = day.done.filter(d => d.bn.SO_PHIEU === sp && d.bd != null);
+    const con = day.items.filter(i => i.bn.SO_PHIEU === sp && !done.some(d => d.madv === i.madv));
+    if (con.length) { log(`  ℹ Phiếu còn ${con.length} dịch vụ chưa chốt - chưa lưu Ngày thực hiện ngoài phiếu`); return; }
+    if (!done.length) return;
+    const bd = Math.max(0, Math.floor(Math.min(...done.map(d => d.bd))));
+    await openBn(j, day.dmy);
+    await sleep(300);
+    if (!$id('ngaythuchien_cls') || !$id('giothuchien_cls') || !$id('luuthongtin')) throw new Error('Không thấy ô Ngày thực hiện / nút Lưu thông tin');
+    setVal('ngaythuchien_cls', day.dmy); setVal('giothuchien_cls', `${hm(bd)}:00`);
+    $id('luuthongtin').click();
+    const m = await collectPopups(/cập nhật thành công/i, 10000);
+    if (!m.some(t => /cập nhật thành công/i.test(t))) throw new Error(`Lưu Ngày thực hiện: ${m.join(' | ') || 'không thấy phản hồi'}`);
+    log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)}`);
+  }
+
   // ---- Giao diện ----
   function buildUi() {
     if ($id('bhyt-ttpt-launch')) return;
@@ -1145,7 +1163,7 @@
         armed = Date.now();
         $('.ct-go').textContent = `Bấm lần nữa: chốt ${list.length} dịch vụ`;
         $('.ct-go').classList.add('armed');
-        status(`Chốt ${list.length} dịch vụ ngày ${day.dmy}: mỗi dịch vụ chọn BN -> Lưu máy -> mở kết quả -> điền giờ BĐ/KT + Bác sĩ TTPT -> Lưu.\nBấm lại nút trong 10 giây để bắt đầu.`);
+        status(`Chốt ${list.length} dịch vụ ngày ${day.dmy}: mỗi dịch vụ chọn BN -> Lưu máy -> mở kết quả -> điền giờ BĐ/KT + Bác sĩ TTPT -> Lưu; chốt hết phiếu thì lưu Ngày thực hiện ngoài = giờ BĐ sớm nhất.\nBấm lại nút trong 10 giây để bắt đầu.`);
         return;
       }
       disarm();
@@ -1164,6 +1182,7 @@
             sum.ok++;
             x.ck = false; x.doneNow = true;
             day.done.push(Object.assign({}, x.j, { p: x.p, may: x.may, bd: x.bd, kt: x.kt }));
+            await luuNgayThPhieu(x.j, day, log).catch(e => log('  ⚠ ' + e.message));
           } catch (e) {
             sum.err++; log('  ❌ ' + e.message);
             await closePopup().catch(() => {});
