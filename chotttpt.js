@@ -558,10 +558,10 @@
   const setVal = (id, v) => { const e = $id(id); if (!e) return; e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
   const gridLoading = grid => shown($id(`load_${grid}`));
 
-  async function ensureList(dmy) {
-    if (($id('ngaythuchien')?.value || '') !== dmy || $id('daxetnghiem')?.checked) {
+  async function ensureList(dmy, da = false) {
+    if (($id('ngaythuchien')?.value || '') !== dmy || !!$id('daxetnghiem')?.checked !== da) {
       setVal('ngaythuchien', dmy);
-      if ($id('daxetnghiem')?.checked) $id('daxetnghiem').click();
+      if (!!$id('daxetnghiem')?.checked !== da) $id('daxetnghiem').click();
       await sleep(300);
       $id('lammoi')?.click();
       await sleep(600);
@@ -709,13 +709,27 @@
     if (con.length) { log(`  ℹ Phiếu còn ${con.length} dịch vụ chưa chốt - chưa lưu Ngày thực hiện ngoài phiếu`); return; }
     if (!done.length) return;
     const bd = Math.max(0, Math.floor(Math.min(...done.map(d => d.bd))));
-    await openBn(j, day.dmy);
-    await sleep(300);
+    // Chốt hết dịch vụ -> HIS tự chuyển phiếu sang DS "đã thực hiện" (Ngày thực hiện = giờ bấm Lưu) -> chọn phiếu ở DS đó
+    const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === sp);
+    let tr = null;
+    for (const da of [true, false]) {
+      await ensureList(day.dmy, da);
+      tr = find();
+      if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), 8000); tr = find(); }
+      if (tr) break;
+    }
+    if (!tr) throw new Error('Không thấy phiếu để lưu Ngày thực hiện');
+    setVal('sophieu', '');
+    clickRow(tr);
+    if (!await waitFor(() => ($id('sophieu')?.value || '') === sp, 8000)) throw new Error('Không chọn được phiếu để lưu Ngày thực hiện');
+    await sleep(800);
     if (!$id('ngaythuchien_cls') || !$id('giothuchien_cls') || !$id('luuthongtin')) throw new Error('Không thấy ô Ngày thực hiện / nút Lưu thông tin');
     setVal('ngaythuchien_cls', day.dmy); setVal('giothuchien_cls', `${hm(bd)}:00`);
     $id('luuthongtin').click();
-    const m = await collectPopups(/cập nhật thành công/i, 10000);
-    if (!m.some(t => /cập nhật thành công/i.test(t))) throw new Error(`Lưu Ngày thực hiện: ${m.join(' | ') || 'không thấy phản hồi'}`);
+    // HIS có thể không hiện chữ "thành công" -> chỉ báo lỗi khi HIS báo chặn (VD đã thanh toán viện phí)
+    const m = await collectPopups(/thành công/i, 5000);
+    const bad = m.filter(t => t && !/thành công/i.test(t));
+    if (bad.length) throw new Error(`Lưu Ngày thực hiện: HIS báo "${bad.join(' | ')}"`);
     log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)}`);
   }
 
