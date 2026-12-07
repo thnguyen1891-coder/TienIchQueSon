@@ -702,7 +702,11 @@
     } catch (_) {}
     function syncMode() { $('.cl-gopl').style.opacity = mode() === 'chung' ? 1 : 0.45; $('.cl-gop').disabled = mode() !== 'chung'; renderSel(); }
     const TAG = { xn: 'XN', cdha: 'CĐHA', tt: 'TT' };
-    const log = m => { const d = document.createElement('div'); d.textContent = m; $('.cl-log').appendChild(d); $('.cl-log').scrollTop = 1e9; };
+    // Ghi log + cuộn khung log và cả bảng xuống cuối (bảng cao hơn màn hình thì log nằm dưới cùng)
+    const log = m => {
+      const box = $('.cl-log'); const d = document.createElement('div'); d.textContent = m; box.appendChild(d); box.scrollTop = 1e9;
+      const pn = box.closest('#bhyt-cls-panel'); if (pn) pn.scrollTop = pn.scrollHeight;
+    };
     const disarm = () => { armed = 0; $('.cl-go').textContent = 'Chỉ định'; $('.cl-go').classList.remove('armed'); };
     const line = (x, btn) => `<div class="cl-it" data-k="${esc(x.k)}"><span class="cl-tag cl-${x.t}">${TAG[x.t]}</span>` +
       `<span class="cl-ma">${esc(x.dmdc)}</span><span class="cl-ten" title="${esc(x.ten)} | ${esc(x.loai)} | ${esc(x.grpName)}">${esc(x.ten)}</span>` +
@@ -948,7 +952,9 @@
       color: #fff; background: #00695c; border: 1px solid #004d40; border-radius: 4px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
     #bhyt-cls-panel { display: none; flex-direction: column; position: fixed; left: 12px; bottom: 48px; z-index: 2147483000;
       width: 560px; max-width: calc(100vw - 24px); max-height: calc(100vh - 60px); box-sizing: border-box; background: #fff;
+      overflow-y: auto; overscroll-behavior: contain;
       border: 1px solid #00695c; border-radius: 6px; font: 12px Arial; color: #222; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+    #bhyt-cls-panel .cl-head { position: sticky; top: 0; z-index: 2; }
     #bhyt-cls-panel > * { flex-shrink: 0; }
     #bhyt-cls-panel .cl-head { display: flex; justify-content: space-between; padding: 6px 10px; background: #00695c; color: #fff; border-radius: 5px 5px 0 0; }
     #bhyt-cls-panel .cl-x { cursor: pointer; }
@@ -959,8 +965,8 @@
     #bhyt-cls-panel .cl-setname { width: 110px; font: 12px Arial; }
     #bhyt-cls-panel .cl-search { display: flex; gap: 6px; padding: 6px 10px 4px; }
     #bhyt-cls-panel .cl-q { flex: 1; padding: 3px 6px; font: 13px Arial; }
-    #bhyt-cls-panel .cl-res { flex-shrink: 1; overflow: auto; max-height: 30vh; min-height: 60px; margin: 0 10px; border: 1px solid #e0e0e0; }
-    #bhyt-cls-panel .cl-sel { flex-shrink: 1; overflow: auto; max-height: 22vh; min-height: 30px; margin: 0 10px; border: 1px solid #b2dfdb; background: #f1f8f7; }
+    #bhyt-cls-panel .cl-res { flex-shrink: 0; overflow: auto; max-height: 30vh; min-height: 90px; margin: 0 10px; border: 1px solid #e0e0e0; }
+    #bhyt-cls-panel .cl-sel { flex-shrink: 0; overflow: auto; max-height: 22vh; min-height: 30px; margin: 0 10px; border: 1px solid #b2dfdb; background: #f1f8f7; }
     #bhyt-cls-panel .cl-sel-h { padding: 6px 10px 2px; font-weight: bold; color: #004d40; }
     #bhyt-cls-panel .cl-sum { font-weight: normal; color: #555; }
     #bhyt-cls-panel .cl-it { display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-bottom: 1px solid #f0f0f0; cursor: default; }
@@ -999,7 +1005,7 @@
     #bhyt-cls-panel .cl-go.armed { background: #e65100; border-color: #bf360c; }
     #bhyt-cls-panel .cl-stop { background: #c62828; color: #fff; border-color: #8e0000; }
     #bhyt-cls-panel button:disabled { opacity: .5; cursor: default; }
-    #bhyt-cls-panel .cl-log { overflow: auto; min-height: 60px; max-height: 24vh; margin: 0 10px 8px; padding: 6px 8px; white-space: pre-wrap;
+    #bhyt-cls-panel .cl-log { flex-shrink: 0; overflow: auto; min-height: 60px; max-height: 35vh; margin: 0 10px 8px; padding: 6px 8px; white-space: pre-wrap;
       word-break: break-word; font: 12.5px/1.45 Consolas, monospace; background: #f4faf9; border: 1px solid #cfe8e4; border-radius: 4px; }
     #bhyt-cls-panel .cl-log:empty { display: none; }
   `;
