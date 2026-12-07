@@ -299,11 +299,16 @@
     const d = parseDmy(ngay);
     // Phiếu gần nhất CÓ y lệnh (phiếu trước trống y lệnh - VD tạo dở - thì lùi tiếp); không phiếu nào có -> phiếu gần nhất
     const cand = pdtRows().filter(x => parseDmy(x.ngay) < d)
-      .map(x => ({ ...x, ylenh: cellRaw(x.tr, 'TDT_YLENH'), gio: (cell(x.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}:\d{2}/) || [''])[0] }))
+      .map(x => ({ ...x, ylenh: cellRaw(x.tr, 'TDT_YLENH'), gio: gioOf(x.tr) }))
       .sort((a, b) => parseDmy(b.ngay) - parseDmy(a.ngay) || +b.stt - +a.stt);
     if (!cand.length) return null;
     const i = cand.findIndex(x => x.ylenh.trim());
     return i < 0 ? cand[0] : { ...cand[i], skipped: i };
+  }
+  // Giờ lập tờ điều trị (HH:mm:ss); ô có thể chỉ có HH:mm
+  function gioOf(tr) {
+    const m = /(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(cell(tr, 'NGAYGIOLAP_TDT') || cell(tr, 'NGAYGIOLAP'));
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}:${m[3] || '00'}` : '';
   }
   const cellRaw = (tr, col) => tr.querySelector(`td[aria-describedby="list_phieudieutri_${col}"]`)?.textContent || '';
 
@@ -486,13 +491,15 @@
     // Y lệnh + giờ lập: điền ngay (và điền lại trước khi Lưu, phòng khi HIS nạp lại form sau Dùng toa cũ)
     const setYlenh = () => {
       const yl = $id('ylenh');
-      if (yl && src.ylenh.trim() && !yl.value.trim()) { yl.value = src.ylenh; yl.dispatchEvent(new Event('change', { bubbles: true })); }
+      if (opts.ylenh && yl && src.ylenh.trim() && !yl.value.trim()) { yl.value = src.ylenh; yl.dispatchEvent(new Event('change', { bubbles: true })); }
+      // Ngày giờ lập: LUÔN = ngày phiếu mới + giờ lập của phiếu trước (kể cả không chép y lệnh)
       const ng = $id('ngaylap_tdt'), gi = $id('giolap_tdt');
       if (ng && ng.value !== ngay) { ng.value = ngay; ng.dispatchEvent(new Event('change', { bubbles: true })); }
       if (gi && src.gio && gi.value !== src.gio) { gi.value = src.gio; gi.dispatchEvent(new Event('change', { bubbles: true })); }
     };
-    if (opts.ylenh) {
-      setYlenh();
+    setYlenh();
+    if (!opts.ylenh) log(`    Ngày giờ lập: ${ngay} ${src.gio || '?'} (giờ của phiếu ${src.stt} ngày ${src.ngay})`);
+    else {
       log(src.ylenh.trim()
         ? `    Y lệnh + giờ lập (${ngay} ${src.gio || '?'}) lấy theo phiếu ${src.stt} ngày ${src.ngay}${src.skipped ? ` - lùi qua ${src.skipped} phiếu không có y lệnh` : ''}`
         : `    ⚠ Các phiếu trước đều không có y lệnh -> chỉ lấy giờ lập ${src.gio || '?'} (phiếu ${src.stt})`);
@@ -520,7 +527,7 @@
       if (shown($id('bt_dong_tc'))) { $id('bt_dong_tc').click(); await sleep(400); }
       await closePopup(true).catch(() => {});
     }
-    if (opts.ylenh) setYlenh();
+    setYlenh();
     openBottomTab('Toa thuốc');
     const luu = $id('luu');
     luu.click();
@@ -530,8 +537,8 @@
     await sleep(800); await waitPdtStable();
     const row = pdtRows().find(r => r.stt === stt);
     if (opts.ylenh && row && src.ylenh.trim() && !cellRaw(row.tr, 'TDT_YLENH').trim()) throw new Error('Đã Lưu nhưng y lệnh phiếu mới vẫn trống');
-    if (opts.ylenh && row && src.gio) {
-      const g = (cell(row.tr, 'NGAYGIOLAP_TDT').match(/\d{2}:\d{2}:\d{2}/) || [''])[0];
+    if (row && src.gio) {
+      const g = gioOf(row.tr);
       if (g && g !== src.gio) log(`    ⚠ Giờ lập sau khi Lưu là ${g}, không phải ${src.gio}`);
     }
     if (toaErr) throw toaErr;
@@ -593,7 +600,7 @@
       catch (e) { throw new Error(`Phiếu ${stt} đã tạo nhưng CHƯA đổi được sang ngày ${ngay}: ${e.message} -> sửa tay (chuột phải phiếu -> Cập nhật ngày tạo phiếu điều trị)`); }
       log(`    Phiếu ${stt}: đã đổi sang ngày ${ngay}`);
       warns = [];
-      if (copy.ylenh || useToa || copy.dyBt) {
+      { // luôn Sửa phiếu mới để Ngày giờ lập theo giờ của phiếu trước (kèm y lệnh / thuốc nếu chọn)
         try { await fillFromPrev(stt, ngay, copy, log, toaSrc); }
         catch (e) {
           if (e.message === 'Đã dừng') throw e;
