@@ -668,6 +668,8 @@
     sv.querySelector('td:not([aria-describedby$="_cb"])').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     if (!await waitFor(() => shown(dlg) && ($id('ngaychidinh_ct')?.value || ''), 8000)) throw new Error('Không mở được hộp kết quả');
     await waitFor(() => ($id('phuongphappttt')?.value || '').trim(), 3000);
+    // chờ HIS nạp xong kết quả cũ (ô tên thủ thuật viên được điền) rồi mới điền đè
+    await waitFor(() => ($id('bacsipttt')?.value || '').trim(), 3000);
     await sleep(500);
     const nth = ($id('nguoithuchien')?.value || '').trim();
     if (nth && nth !== '0') { $id('bt_ttpt_dong')?.click(); throw new Error('Dịch vụ đã có kết quả của người khác'); }
@@ -699,6 +701,12 @@
     if (filled) {
       try { if (!okMau((await mainCall('getTrinhTu')).html)) { await mainCall('setTrinhTu', { html: mau.html }); await sleep(500); } } catch (_) {}
     }
+    // HIS nạp kết quả (pttt_select_ketqua) chạy nền, về chậm thì ghi đè ô TÊN thủ thuật viên bằng user đăng nhập (mã giữ nguyên)
+    // -> điền lại mã + tên ngay trước khi Lưu
+    const tenTtv = staffName(x.p);
+    if (($id('bacsipttt')?.value || '') !== tenTtv || ($id('ma_bacsipttt')?.value || '') !== x.p) {
+      setVal('ma_bacsipttt', x.p); setVal('bacsipttt', tenTtv); await sleep(200);
+    }
     $id('luu_tt').click();
     const msgs = await collectPopups(/cập nhật thành công/i, 10000);
     await sleep(300);
@@ -708,6 +716,8 @@
     // 3. Đọc lại để chắc chắn
     const kq = await ketQua(j.bn, j.madv).catch(() => null);
     const okT = kq && kq.GIOPTTT_1 && kq.GIOPTTT_1.slice(0, 5) === hm(x.bd) && kq.GIOPTTT_KT1 && kq.GIOPTTT_KT1.slice(0, 5) === hm(x.kt);
+    const tenLuu = kq ? String(kq.BACSI_PTTT || '').split(':')[0].trim() : '';
+    if (kq && (String(kq.MA_BS_PTTP || '') !== x.p || tenLuu !== tenTtv)) log(`  ⚠ Thủ thuật viên lưu là ${kq.MA_BS_PTTP || '?'} / "${tenLuu}", không phải ${x.p} / "${tenTtv}" - kiểm tra tay`);
     if (!okT) log(`  ⚠ Đọc lại chưa thấy đúng giờ (${kq ? `${kq.GIOPTTT_1}-${kq.GIOPTTT_KT1}` : 'không đọc được'}) - kiểm tra tay`);
     if (filled && kq && !plainLen(kq.TRINHTU_TT_PT)) log('  ⚠ Đã điền trình tự nhưng đọc lại chưa thấy lưu - kiểm tra tay');
     return msgs.filter(t => !/cập nhật thành công/i.test(t));
