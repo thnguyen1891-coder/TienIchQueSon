@@ -733,6 +733,42 @@
     log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)}`);
   }
 
+  // Hủy kết quả 1 phiếu: giống thao tác tay - chọn phiếu ở DS -> chuột phải "Hủy kết quả" -> Đồng ý (HIS hủy CẢ phiếu, ghi lịch sử)
+  async function huyPhieu(sp, dmy) {
+    const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === sp);
+    let tr = null;
+    for (const da of [true, false]) {
+      await ensureList(dmy, da);
+      tr = find();
+      if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), 8000); tr = find(); }
+      if (tr) break;
+    }
+    if (!tr) throw new Error('Không thấy phiếu trong danh sách');
+    setVal('sophieu', '');
+    clickRow(tr);
+    if (!await waitFor(() => ($id('sophieu')?.value || '') === sp, 8000)) throw new Error('Không chọn được phiếu');
+    await sleep(400);
+    const td = Array.from(tr.cells).find(shown) || tr.cells[0];
+    try { tr.scrollIntoView({ block: 'center' }); } catch (_) {}
+    const r = td.getBoundingClientRect();
+    const opt = { bubbles: true, cancelable: true, view: window, button: 2, buttons: 2, clientX: r.left + 5, clientY: r.top + 5 };
+    ['mousedown', 'mouseup', 'contextmenu'].forEach(t => td.dispatchEvent(new MouseEvent(t, opt)));
+    const item = await waitFor(() => Array.from(document.querySelectorAll('.context-menu-item, .context-menu-list li'))
+      .find(e => e.textContent.trim() === 'Hủy kết quả' && shown(e)), 3000, 100);
+    if (!item) throw new Error('Không mở được menu chuột phải "Hủy kết quả"');
+    ['mouseenter', 'mouseover', 'mousedown', 'mouseup'].forEach(t => item.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window, button: 0 })));
+    if (shown(item)) item.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, button: 0 }));
+    const p = await waitFor(() => popup(), 5000, 100);
+    if (!p) throw new Error('HIS không hỏi xác nhận hủy');
+    if (!/xác nhận hủy/i.test(p.text)) { await closePopup(); throw new Error(`HIS báo: ${p.text}`); }
+    p.ok.click();
+    await waitFor(() => !popup(), 3000, 100);
+    await sleep(1500);
+    await waitFor(() => !gridLoading('list_benhnhan'), 10000);
+    const more = await collectPopups(/^$/, 1500);
+    if (more.length) throw new Error(`HIS báo: ${more.join(' | ')}`);
+  }
+
   // ---- Giao diện ----
   function buildUi() {
     if ($id('bhyt-ttpt-launch')) return;
@@ -760,6 +796,7 @@
         <button type="button" class="ct-xls" disabled title="Xuất lịch đã xếp (người làm, máy, giờ BĐ-KT) ra file Excel">📥 Xuất Excel</button>
         <button type="button" class="ct-mayb" title="Báo cáo từng máy trong ngày: đã dùng bao nhiêu, còn trống những khoảng nào (tính cả ca đã chốt và lịch đang xếp)">🔌 Máy rảnh</button>
         <button type="button" class="ct-check" title="Soát các ca ĐÃ chốt trong ngày: trùng người/máy/BN, thiếu máy, thiếu phút">Kiểm tra ngày</button>
+        <button type="button" class="ct-huy" title="Hủy kết quả các ca đã chốt đang tick (Hiện ca đã chốt -> tick). HIS hủy CẢ phiếu chứa dịch vụ đó">🗑 Hủy đã chốt</button>
       </div>
       <div class="ct-status"></div>
       <div class="ct-log"></div>`;
@@ -778,7 +815,9 @@
     const status = m => { $('.ct-status').textContent = m; };
     let armed = 0;
     const disarm = () => { if (!armed) return; armed = 0; $('.ct-go').textContent = 'Chốt'; $('.ct-go').classList.remove('armed'); status(''); };
-    const busyUi = on => { ['.ct-go', '.ct-plan', '.ct-load', '.ct-check'].forEach(s => { $(s).disabled = on; }); $('.ct-stop').disabled = !on; };
+    const huyPick = new Set(); // SO_PHIEU các ca đã chốt đang tick để hủy
+    let huyArmed = 0;
+    const busyUi = on => { ['.ct-go', '.ct-plan', '.ct-load', '.ct-check', '.ct-huy'].forEach(s => { $(s).disabled = on; }); $('.ct-stop').disabled = !on; };
 
     // <option> nhân viên đang hoạt động; người cùng khoa với các nhóm đứng trước
     // khoa chính = khoa của đa số người trong các nhóm (Khoa YHCT-PHCN)
@@ -952,7 +991,7 @@
         .sort((a, b) => (a[0].bd ?? 1e9) - (b[0].bd ?? 1e9) || String(a[0].bn.TENBENHNHAN).localeCompare(String(b[0].bn.TENBENHNHAN), 'vi'));
     };
     const mayTen = id => (id && id !== '0') ? ((mayList().find(m => m.id === String(id)) || {}).ten || String(id)) : '-';
-    const fmtDone = (j, k) => `<tr class="ct-done" data-d="${k}"><td title="Đã chốt">✔</td>
+    const fmtDone = (j, k) => `<tr class="ct-done" data-d="${k}"><td title="Đã chốt - tick để Hủy kết quả (HIS hủy cả phiếu)"><input type="checkbox" class="ct-dck"${huyPick.has(j.bn.SO_PHIEU) ? ' checked' : ''}></td>
         <td class="ct-bn" title="${esc(j.bn.MABENHNHAN)} · ${esc(j.bn.TENKHOA)}">${esc(j.bn.TENBENHNHAN)}</td><td>${esc(j.ten)}</td>
         <td class="ct-cd">${esc(String(j.cdTxt).slice(11, 16))}</td><td title="${esc(staffName(j.p))}">${esc(j.p ? shortName(j.p) : '?')}</td>
         <td>${esc(mayTen(j.may))}</td><td>${j.bd != null ? hm(Math.floor(j.bd)) : '?'} - ${j.kt != null ? hm(Math.floor(j.kt)) : '?'}</td>
@@ -964,7 +1003,7 @@
       const rows = filtered(), dn = doneList();
       $('.ct-list').innerHTML = rows.length || dn.length ? `<table class="ct-tb"><tr><th></th><th>Bệnh nhân</th><th>Dịch vụ</th><th>Chỉ định</th><th>Người làm</th><th>Máy</th><th>BĐ - KT</th></tr>
         ${rows.length ? rows.map(([x, i]) => fmtRow(x, i)).join('') : '<tr><td></td><td colspan="6" class="ct-muted">Không có dịch vụ chưa chốt.</td></tr>'}
-        ${dn.length ? `<tr class="ct-sec"><td colspan="7">✔ Đã chốt: ${dn.length} dịch vụ (chỉ xem)</td></tr>${dn.map(([j, k]) => fmtDone(j, k)).join('')}` : ''}</table>`
+        ${dn.length ? `<tr class="ct-sec"><td colspan="7">✔ Đã chốt: ${dn.length} dịch vụ (tick ô đầu dòng để Hủy kết quả)</td></tr>${dn.map(([j, k]) => fmtDone(j, k)).join('')}` : ''}</table>`
         : `<div class="ct-muted">Không có dịch vụ chưa chốt.${day.done.length && !showDone() ? ' Tick "Hiện ca đã chốt" để xem lại ' + day.done.length + ' ca đã chốt.' : ''}</div>`;
       showIssues(); count();
       $('.ct-xls').disabled = !plan.some(x => x.ck && (x.bd != null || x.err)) && !dn.length;
@@ -993,6 +1032,12 @@
     $('.ct-showdone').addEventListener('change', renderList);
     $('.ct-all').addEventListener('change', e => { const vis = new Set(filtered().map(([, i]) => i)); plan.forEach((x, i) => { if (vis.has(i)) x.ck = e.target.checked; }); renderList(); disarm(); });
     $('.ct-list').addEventListener('change', e => {
+      if (e.target.classList.contains('ct-dck')) {
+        const j = day.done[+e.target.closest('tr[data-d]').dataset.d];
+        if (e.target.checked) huyPick.add(j.bn.SO_PHIEU); else huyPick.delete(j.bn.SO_PHIEU);
+        huyArmed = 0; $('.ct-huy').textContent = '🗑 Hủy đã chốt'; $('.ct-huy').classList.remove('armed');
+        renderList(); return;
+      }
       const tr = e.target.closest('tr[data-i]'); if (!tr) return;
       const x = plan[+tr.dataset.i];
       if (e.target.classList.contains('ct-ck')) x.ck = e.target.checked;
@@ -1115,6 +1160,48 @@
     $('.ct-list').addEventListener('change', mayRefresh);
     $('.ct-plan').addEventListener('click', mayRefresh);
     $('.ct-load').addEventListener('click', () => { $('.ct-mayrpt').style.display = 'none'; });
+
+    // Hủy kết quả các phiếu đã tick (bấm 2 lần trong 10 giây)
+    $('.ct-huy').addEventListener('click', async () => {
+      if (running) return;
+      const btn = $('.ct-huy');
+      if (!day || !huyPick.size) { status('Tick "Hiện ca đã chốt", tick ô đầu dòng các ca cần hủy rồi bấm "Hủy đã chốt".'); return; }
+      const sps = [...huyPick];
+      const svs = day.done.filter(j => huyPick.has(j.bn.SO_PHIEU));
+      if (!huyArmed || Date.now() - huyArmed > 10000) {
+        huyArmed = Date.now();
+        btn.textContent = `Bấm lần nữa: hủy ${sps.length} phiếu`; btn.classList.add('armed');
+        status(`HỦY KẾT QUẢ ${sps.length} phiếu (${svs.length} dịch vụ, HIS hủy cả phiếu):\n` +
+          svs.map(j => `· ${j.bn.TENBENHNHAN} - ${j.ten}`).join('\n') + '\nBấm lại nút trong 10 giây để hủy.');
+        return;
+      }
+      huyArmed = 0; btn.textContent = '🗑 Hủy đã chốt'; btn.classList.remove('armed');
+      running = true; stop = false; busyUi(true); $('.ct-log').innerHTML = '';
+      const lines = [];
+      const lg = m => { lines.push(m); log(m); };
+      const sum = { ok: 0, err: 0 };
+      try {
+        for (let i = 0; i < sps.length; i++) {
+          if (stop) { lg('⛔ Đã dừng.'); break; }
+          const sp = sps[i];
+          const js = svs.filter(j => j.bn.SO_PHIEU === sp);
+          status(`Đang hủy ${i + 1}/${sps.length}: ${js[0].bn.TENBENHNHAN}`);
+          lg(`${i + 1}. ${js[0].bn.TENBENHNHAN} · ${js.map(j => j.ten).join(', ')}`);
+          try {
+            await huyPhieu(sp, day.dmy);
+            // đọc lại: dịch vụ không còn giờ KT = đã hủy
+            const left = [];
+            for (const j of js) { const kq = await ketQua(j.bn, j.madv).catch(() => null); if (kq && kq.NGAYPTTT_KT1 && kq.GIOPTTT_KT1) left.push(j.ten); }
+            if (left.length) throw new Error(`HIS chưa hủy: ${left.join(', ')}`);
+            lg('  ✅ Đã hủy kết quả'); sum.ok++; huyPick.delete(sp);
+          } catch (e) { sum.err++; lg('  ❌ ' + e.message); await closePopup().catch(() => {}); }
+        }
+        lg(`—— Hủy: ✅ ${sum.ok} | ❌ ${sum.err}`);
+      } finally { running = false; busyUi(false); status(''); }
+      await ensureList(day.dmy, false).catch(() => {});
+      await load();
+      lines.forEach(m => log(m));
+    });
 
     $('.ct-check').addEventListener('click', async () => {
       if (!day) await load();
@@ -1283,6 +1370,8 @@
     #bhyt-ttpt-panel button { padding: 3px 8px; font: bold 12px Arial; cursor: pointer; border-radius: 3px; border: 1px solid #999; background: #f5f5f5; }
     #bhyt-ttpt-panel .ct-go { background: #00695c; color: #fff; border-color: #004d40; }
     #bhyt-ttpt-panel .ct-go.armed { background: #e65100; border-color: #bf360c; }
+    #bhyt-ttpt-panel .ct-huy { color: #b71c1c; }
+    #bhyt-ttpt-panel .ct-huy.armed { background: #c62828; border-color: #b71c1c; color: #fff; }
     #bhyt-ttpt-panel .ct-stop { background: #c62828; color: #fff; border-color: #8e0000; }
     #bhyt-ttpt-panel .ct-check { margin-left: auto; }
     #bhyt-ttpt-panel button:disabled { opacity: .5; cursor: default; }
