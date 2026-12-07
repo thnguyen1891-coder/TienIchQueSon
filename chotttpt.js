@@ -715,8 +715,8 @@
     if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
     // 3. Kiểm tra lại trên HIS; sai thì mở lại, sửa đúng, Lưu lại (tối đa 2 lần)
     const want = { tenTtv, mau: filled ? mau.html : '' };
-    // HIS: lần Lưu ĐẦU TIÊN (tạo kết quả mới) luôn ghi tên thủ thuật viên = user đăng nhập, chỉ lần Lưu sau mới nhận đúng tên
-    // -> luôn mở lại và Lưu lần 2
+    // Phòng hờ: tên lưu chưa đúng -> mở lại và Lưu lần 2
+    // (nguyên nhân chính đổi tên là nút "Lưu thông tin" phiếu - xử lý trong luuNgayThPhieu)
     {
       const k1 = await ketQua(j.bn, j.madv).catch(() => null);
       const ten1 = k1 ? String(k1.BACSI_PTTT || '').split(':')[0].trim() : '';
@@ -811,13 +811,41 @@
     if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
   }
 
-  // Phiếu đã chốt hết dịch vụ -> "Ngày thực hiện" ngoài phiếu = ngày + giờ bắt đầu sớm nhất, bấm "Lưu thông tin"
+  // HIS: "Lưu thông tin" (ttpt_update_trangthai_svv) gửi mã USER ĐĂNG NHẬP -> ghi đè TÊN thủ thuật viên của MỌI dịch vụ trong phiếu
+  // thành tên user đăng nhập (mã MA_BS_PTTP giữ nguyên). Lưu lại kết quả từng dịch vụ sau đó thì tên đúng, Ngày thực hiện ngoài phiếu không đổi.
   async function luuNgayThPhieu(j, day, log) {
+    let saved, err = null;
+    try { saved = await luuNgayNgoai(j, day, log); } catch (e) { err = e; saved = !/Không thấy phiếu|Không chọn được phiếu|Không thấy ô/.test(e.message); }
+    if (saved) await suaTenSauLuuPhieu(j, day, log);
+    if (err) throw err;
+  }
+  async function suaTenSauLuuPhieu(j, day, log) {
+    const sp = j.bn.SO_PHIEU;
+    for (const d of day.done.filter(d => d.bn.SO_PHIEU === sp && d.bd != null && d.p)) {
+      const tenTtv = staffName(d.p);
+      const kq = await ketQua(d.bn, d.madv).catch(() => null);
+      const ten = kq ? String(kq.BACSI_PTTT || '').split(':')[0].trim() : '';
+      if (!kq || ten === tenTtv) continue;
+      const x = { j: d, p: d.p, may: d.may, bd: d.bd, kt: d.kt };
+      const nhan = d.ten ? `${d.ten}: ` : '';
+      log(`  🔧 ${nhan}Lưu thông tin phiếu làm HIS đổi tên thủ thuật viên thành "${ten}" -> lưu lại tên "${tenTtv}"`);
+      let ok = false;
+      for (let lan = 1; lan <= 2 && !ok; lan++) {
+        try { await suaKq(x, day.dmy, { tenTtv, mau: '' }, log); } catch (e) { log(`  ⚠ Lưu lại tên lỗi: ${e.message}`); }
+        const k2 = await ketQua(d.bn, d.madv).catch(() => null);
+        ok = !!k2 && String(k2.BACSI_PTTT || '').split(':')[0].trim() === tenTtv;
+      }
+      log(ok ? `  ✔ Tên thủ thuật viên đúng: ${tenTtv}` : `  ⚠ Tên thủ thuật viên vẫn sai - kiểm tra tay`);
+    }
+  }
+
+  // Phiếu đã chốt hết dịch vụ -> "Ngày thực hiện" ngoài phiếu = ngày + giờ bắt đầu sớm nhất, bấm "Lưu thông tin"
+  async function luuNgayNgoai(j, day, log) {
     const sp = j.bn.SO_PHIEU;
     const done = day.done.filter(d => d.bn.SO_PHIEU === sp && d.bd != null);
     const con = day.items.filter(i => i.bn.SO_PHIEU === sp && !done.some(d => d.madv === i.madv));
-    if (con.length) { log(`  ℹ Phiếu còn ${con.length} dịch vụ chưa chốt - chưa lưu Ngày thực hiện ngoài phiếu`); return; }
-    if (!done.length) return;
+    if (con.length) { log(`  ℹ Phiếu còn ${con.length} dịch vụ chưa chốt - chưa lưu Ngày thực hiện ngoài phiếu`); return false; }
+    if (!done.length) return false;
     const bd = Math.max(0, Math.floor(Math.min(...done.map(d => d.bd))));
     // Chốt hết dịch vụ -> HIS tự chuyển phiếu sang DS "đã thực hiện" (Ngày thực hiện = giờ bấm Lưu) -> chọn phiếu ở DS đó
     const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === sp);
@@ -840,7 +868,7 @@
     // Lưu -> chọn lại phiếu (HIS nạp lại từ máy chủ) -> kiểm tra; sai thì Lưu lại (tối đa 3 lần)
     for (let lan = 1; lan <= 3; lan++) {
       await chon();
-      if (lan > 1 && dung()) { log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)} (kiểm tra lại đúng${lan > 2 ? `, đã sửa ${lan - 2} lần` : ''})`); return; }
+      if (lan > 1 && dung()) { log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)} (kiểm tra lại đúng${lan > 2 ? `, đã sửa ${lan - 2} lần` : ''})`); return true; }
       if (lan > 1) log(`  🔧 Ngày thực hiện đang là ${$id('ngaythuchien_cls').value} ${$id('giothuchien_cls').value} -> lưu lại`);
       setVal('ngaythuchien_cls', day.dmy); setVal('giothuchien_cls', `${hm(bd)}:00`);
       $id('luuthongtin').click();
@@ -851,8 +879,8 @@
       await sleep(800);
     }
     await chon();
-    if (dung()) log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)} (đã sửa 2 lần)`);
-    else throw new Error(`Ngày thực hiện vẫn là ${$id('ngaythuchien_cls').value} ${$id('giothuchien_cls').value}, không phải ${day.dmy} ${hm(bd)} - kiểm tra tay`);
+    if (dung()) { log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)} (đã sửa 2 lần)`); return true; }
+    throw new Error(`Ngày thực hiện vẫn là ${$id('ngaythuchien_cls').value} ${$id('giothuchien_cls').value}, không phải ${day.dmy} ${hm(bd)} - kiểm tra tay`);
   }
 
   // Hủy kết quả 1 phiếu: giống thao tác tay - chọn phiếu ở DS -> chuột phải "Hủy kết quả" -> Đồng ý (HIS hủy CẢ phiếu, ghi lịch sử)
