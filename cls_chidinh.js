@@ -377,6 +377,28 @@
   const gSigOf = T => T.grids.map(g => rowsOf(g).length + ':' + rowsOf(g).slice(0, 3).map(x => gcell(x, g, T.ma)).join(',')).join('|');
   const gridOf = T => (!rowsOf(T.grids[0]).length && T.grids[1] && rowsOf(T.grids[1]).length) ? T.grids[1] : T.grids[0];
 
+  // Phòng đăng nhập (thiết lập phòng, VD "BUỒNG BỆNH YHCT"): HIS ghi trong script trang `var Sess_Phong = "970843"`
+  let sessPhongCache = null;
+  function sessPhong() {
+    if (sessPhongCache != null) return sessPhongCache;
+    for (const s of document.scripts) {
+      const m = /\bSess_Phong\s*=\s*["'](\d+)["']/.exec(s.textContent || '');
+      if (m) return (sessPhongCache = m[1]);
+    }
+    return '';
+  }
+  // Thủ thuật: ô "Phòng chỉ định" (phongttpt) mặc định là phòng đầu danh sách -> chọn đúng phòng đăng nhập
+  function setPhongCd(T, log) {
+    if (T !== TYPES.tt) return;
+    const s = $id('phongttpt'), ph = sessPhong();
+    if (!s || !ph) return;
+    if (!Array.from(s.options).some(o => o.value === ph)) { if (log) log(`    ⚠ Ô Phòng chỉ định không có phòng đăng nhập (mã ${ph}) - giữ ${s.options[s.selectedIndex]?.text.trim() || '?'}`); return; }
+    if (s.value !== ph) {
+      setSel('phongttpt', ph);
+      if (log) log(`    Phòng chỉ định: ${s.options[s.selectedIndex].text.trim()}`);
+    }
+  }
+
   // 1 phiếu CLS: tạo mới (Thêm) hoặc thêm vào phiếu sẵn có `target` -> tick -> Lưu -> kiểm tra
   async function orderGroup(T, grp, items, log, policy, target, alloc) {
     let so, isNew = false, gio = '';
@@ -394,6 +416,7 @@
     } else {
       setSel(T.grpSel, grp);
       await sleep(500);
+      setPhongCd(T, log);
       const soOld = $id(T.so)?.value || '';
       const nOld = rowsOf(T.phieu).length;
       const sigOld = gSigOf(T);
@@ -404,6 +427,7 @@
       so = $id(T.so).value; isNew = true;
       await waitFor(() => gSigOf(T) !== sigOld, 5000, 150); // lưới DV nạp lại cho phiếu mới
       await stableRows(gridOf(T), 900, 15000);
+      setPhongCd(T); // HIS có thể đặt lại ô phòng sau Thêm
       // HIS tự điền giờ hiện tại khi Thêm; Lưu sẽ cập nhật giờ theo ô này -> điền giờ đã chọn (không trùng phút)
       if (alloc) {
         const gi = $id(T.gio);
@@ -984,4 +1008,24 @@
   const init = () => { if ($id('gbox_list_benhnhan') && $id('bt_cls')) buildUi(); };
   init();
   const iv = setInterval(() => { init(); if ($id('bhyt-cls-launch')) clearInterval(iv); }, 1500);
+
+  // Làm tay: mở hộp Thủ thuật / Gói dịch vụ -> ô "Phòng chỉ định" chọn sẵn phòng đăng nhập (người dùng vẫn đổi được)
+  const PHONG_DLG = [['ttpt_modal', 'phongttpt'], ['goidv_modal', 'phongttpt_goidichvu']];
+  const wasOpen = {};
+  setInterval(() => {
+    for (const [dlg, sel] of PHONG_DLG) {
+      const open = shown($id(dlg));
+      if (open && !wasOpen[dlg]) {
+        const ph = sessPhong();
+        [300, 1200].forEach(ms => setTimeout(() => {
+          const s = $id(sel);
+          if (s && ph && s.value !== ph && Array.from(s.options).some(o => o.value === ph) && !s.dataset.bhytTouched) setSel(sel, ph);
+        }, ms));
+        const s = $id(sel);
+        if (s && !s.dataset.bhytHook) { s.dataset.bhytHook = '1'; s.addEventListener('mousedown', () => { s.dataset.bhytTouched = '1'; }); }
+      }
+      if (!open && wasOpen[dlg]) { const s = $id(sel); if (s) delete s.dataset.bhytTouched; }
+      wasOpen[dlg] = open;
+    }
+  }, 500);
 })();
