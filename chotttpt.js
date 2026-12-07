@@ -839,6 +839,39 @@
     }
   }
 
+  // User đăng nhập (dòng "49191353-Đoàn Thao đăng nhập vào..." trên đầu trang)
+  const userDn = () => {
+    const m = /(\d{6,})\s*-\s*([^\n]+?)\s+đăng nhập/i.exec(document.body.innerText || '');
+    return m ? { ma: m[1], ten: m[2].trim() } : null;
+  };
+  // Ca đã chốt bị lỗi HIS "Lưu thông tin" (VD lần chạy trước bị ngắt giữa chừng): mã là người khác
+  // nhưng tên = tên user đăng nhập -> cần lưu lại tên đúng
+  const tenLuu = kq => String((kq && kq.BACSI_PTTT) || '').split(':')[0].trim();
+  function saiTenList(day) {
+    const u = userDn();
+    if (!u || !day) return [];
+    const bo = s => s.replace(/^[^.]*\.\s*/, '').trim();
+    return day.done.filter(d => d.p && d.kq && d.p !== u.ma && staffOf(d.p) && tenLuu(d.kq) !== staffName(d.p) && bo(tenLuu(d.kq)) === bo(u.ten));
+  }
+  async function suaTenDaChot(day, list, log) {
+    let ok = 0;
+    for (const d of list) {
+      if (stop) break;
+      const tenTtv = staffName(d.p);
+      log(`🔧 ${d.bn.TENBENHNHAN} · ${d.ten}: tên thủ thuật viên đang là "${tenLuu(d.kq)}" -> lưu lại "${tenTtv}"`);
+      const x = { j: d, p: d.p, may: d.may, bd: d.bd, kt: d.kt };
+      let k2 = null;
+      for (let lan = 1; lan <= 2; lan++) {
+        try { await suaKq(x, day.dmy, { tenTtv, mau: '' }, log); } catch (e) { log(`  ⚠ Lưu lại tên lỗi: ${e.message}`); }
+        k2 = await ketQua(d.bn, d.madv).catch(() => null);
+        if (tenLuu(k2) === tenTtv) break;
+      }
+      if (tenLuu(k2) === tenTtv) { ok++; d.kq = k2; log(`  ✔ Tên thủ thuật viên đúng: ${tenTtv}`); }
+      else log('  ⚠ Tên thủ thuật viên vẫn sai - kiểm tra tay');
+    }
+    return ok;
+  }
+
   // Phiếu đã chốt hết dịch vụ -> "Ngày thực hiện" ngoài phiếu = ngày + giờ bắt đầu sớm nhất, bấm "Lưu thông tin"
   async function luuNgayNgoai(j, day, log) {
     const sp = j.bn.SO_PHIEU;
@@ -1241,6 +1274,8 @@
         const cur = $('.ct-khoa').value || khoaSaved || ([...kh].find(k => /y học cổ truyền/i.test(k)) || '');
         $('.ct-khoa').innerHTML = '<option value="">(tất cả)</option>' + [...kh].sort().map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(k)}</option>`).join('');
         log(`Ngày ${day.dmy}: ${day.items.length} dịch vụ chưa chốt, ${day.done.length} đã chốt (cả viện).`);
+        const st = saiTenList(day);
+        if (st.length) log(`⚠ ${st.length} ca đã chốt bị HIS ghi tên thủ thuật viên = user đăng nhập (${st.map(d => `${d.bn.TENBENHNHAN} · ${d.ten}`).join('; ')}) - bấm "Chốt" để lưu lại tên đúng.`);
         if (ev instanceof Event) notify(`Tải DS ngày ${day.dmy} xong: ${day.items.length} chưa chốt, ${day.done.length} đã chốt`);
         if (isWeekend(iso)) log('⚠ Thứ 7/Chủ nhật: theo lịch sử, khoa chỉ sắc thuốc, không làm thủ thuật - các thủ thuật xếp hôm nay sẽ có cảnh báo.');
         renderStaff();
@@ -1432,14 +1467,15 @@
     $('.ct-go').addEventListener('click', async () => {
       if (running || !day) { if (!day) status('Bấm "Tải DS" trước.'); return; }
       const list = plan.filter(x => x.ck);
-      if (!list.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
+      const saiTen = saiTenList(day);
+      if (!list.length && !saiTen.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
       if (list.some(x => x.bd == null)) { status('Có dịch vụ chưa xếp giờ - bấm "Xếp lịch" trước.'); return; }
       const iss = showIssues();
       const bad = list.filter(x => x.err || iss.get(x) || !x.p);
       if (bad.length) { status(`Còn ${bad.length} dịch vụ lỗi (dòng đỏ) - sửa hoặc bỏ tick rồi chốt lại.`); return; }
       if (!armed || Date.now() - armed > 10000) {
         armed = Date.now();
-        $('.ct-go').textContent = `Bấm lần nữa: chốt ${list.length} dịch vụ`;
+        $('.ct-go').textContent = list.length ? `Bấm lần nữa: chốt ${list.length} dịch vụ` : `Bấm lần nữa: sửa tên ${saiTen.length} ca`;
         $('.ct-go').classList.add('armed');
         status(`Chốt ${list.length} dịch vụ ngày ${day.dmy}: mỗi dịch vụ chọn BN -> Lưu máy -> mở kết quả -> điền giờ BĐ/KT + Bác sĩ TTPT -> Lưu; chốt hết phiếu thì lưu Ngày thực hiện ngoài = giờ BĐ sớm nhất.\nBấm lại nút trong 10 giây để bắt đầu.`);
         return;
@@ -1468,8 +1504,17 @@
             if (e.message === 'Đã dừng') break;
           }
         }
-        log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
-        notify(sum.err ? `Chốt xong: ${sum.ok} thành công, ${sum.err} lỗi - xem nhật ký` : `Chốt thành công ${sum.ok} dịch vụ`, !sum.err && !stop);
+        // Ca đã chốt từ trước (VD lần chạy trước bị ngắt) còn sai tên thủ thuật viên -> lưu lại tên đúng
+        let stOk = 0, stN = 0;
+        if (saiTen.length && !stop) {
+          stN = saiTen.length;
+          stOk = await suaTenDaChot(day, saiTen, log);
+          log(`—— Sửa tên ca đã chốt: ✔ ${stOk}/${stN}`);
+        }
+        if (list.length) log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
+        const loi = sum.err + (stN - stOk);
+        const tb = [list.length ? `${sum.ok} chốt thành công` : '', stN ? `${stOk}/${stN} ca sửa tên` : ''].filter(Boolean).join(', ');
+        notify(loi ? `Xong: ${tb}, ${loi} lỗi - xem nhật ký` : `Xong: ${tb}`, !loi && !stop);
         plan = plan.filter(x => !x.doneNow);
         renderList();
       } finally { running = false; busyUi(false); status(''); }
