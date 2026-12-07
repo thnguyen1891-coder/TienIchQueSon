@@ -117,9 +117,9 @@
     // Thứ tự quan trọng: dòng đầu tiên khớp tên dịch vụ được dùng. prio: cùng BN làm dịch vụ prio nhỏ trước
     rules: [
       // Sắc thuốc: người TRỰC sắc theo mẻ, mỗi mẻ 120 phút tối đa 16 BN; chia cả NGOÀI giờ hành chính;
-      // tạm thời KHÔNG bắt buộc mã máy (muốn gán máy: Nâng cao (JSON) -> may: ["sac"])
+      // gán luôn máy sắc thuốc (MXT.) khi xếp lịch - mỗi máy tối đa 16 BN/mẻ
       // lịch sử: các mẻ nối nhau 07:52 -> 09:53 -> 11:55 -> 13:56 (nghỉ 1-2 phút giữa 2 mẻ)
-      { re: 'sắc thuốc', dur: 120, nghi: 1, group: 'D', may: [], chung: true, me: 16, ngoaiGio: true, tu: '07:00', prio: 0 },
+      { re: 'sắc thuốc', dur: 120, nghi: 1, group: 'D', may: ['sac'], chung: true, me: 16, ngoaiGio: true, tu: '07:00', prio: 0 },
       { re: 'điện xung', dur: 15, nghi: 1, group: 'B', may: ['dx', 'btl'], prio: 1 },
       { re: 'siêu âm', dur: 15, nghi: 1, group: 'B', may: ['btl'], prio: 1 },
       { re: 'vận động|kéo giãn|kéo nắn|parafin', dur: 15, nghi: 1, group: 'B', may: [], prio: 1 },
@@ -158,6 +158,11 @@
           const i = cfg.rules.findIndex(r => /^châm\|/.test(r.re));
           cfg.rules.splice(i < 0 ? cfg.rules.length : i, 0, { re: 'hào châm', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 });
           mig = true;
+        }
+        // sắc thuốc: chọn luôn máy sắc thuốc khi xếp lịch (1 lần cho cấu hình đã lưu)
+        if (!cfg.sacMay) {
+          cfg.rules.forEach(r => { if (/sắc thuốc/.test(r.re) && !(r.may || []).length) r.may = ['sac']; });
+          cfg.sacMay = 1; mig = true;
         }
         cfg.tuGio = cfg.tuGio || {};
         // học từ lịch sử tháng 11 (1 lần): hồng ngoại đi kèm châm, mẻ sắc nối tiếp, máy cố định từng người
