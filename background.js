@@ -2654,6 +2654,47 @@ try {
   });
 } catch (e) { console.warn('[Tự cập nhật] không bật được:', e); }
 
+// Sau khi tiện ích tự tải lại (bản mới): các trang ĐANG MỞ vẫn chạy code cũ (Chrome không thay code trong tab đã mở)
+// -> giao diện vẫn bản cũ cho tới khi tải lại trang. Hiện thanh báo trên các trang đó, người dùng bấm để tải lại.
+// KHÔNG tự tải lại trang: có thể đang nhập dở trên HIS, tải lại sẽ mất dữ liệu chưa lưu.
+async function bhytBaoTabCapNhat(tu, den) {
+  try {
+    const pats = [...new Set((chrome.runtime.getManifest().content_scripts || []).flatMap(c => c.matches || []))];
+    const tabs = await chrome.tabs.query({ url: pats });
+    for (const t of tabs) {
+      if (!t.id || t.discarded) continue;
+      chrome.scripting.executeScript({
+        target: { tabId: t.id },
+        args: [tu || '', den || ''],
+        func: (tu, den) => {
+          if (document.getElementById('bhyt-update-bar')) return;
+          const bar = document.createElement('div');
+          bar.id = 'bhyt-update-bar';
+          bar.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;gap:10px;align-items:center;' +
+            'padding:8px 14px;background:#e65100;color:#fff;font:bold 13px Arial;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,.35);max-width:90vw';
+          const txt = document.createElement('span');
+          txt.textContent = `🔄 Tiện ích đã cập nhật${tu ? ' ' + tu + ' →' : ' lên'} ${den}. Trang này vẫn đang dùng bản cũ - Lưu việc đang làm rồi bấm "Tải lại trang".`;
+          const btn = document.createElement('button');
+          btn.textContent = 'Tải lại trang';
+          btn.style.cssText = 'padding:4px 10px;font:bold 12px Arial;color:#e65100;background:#fff;border:0;border-radius:4px;cursor:pointer';
+          btn.onclick = () => location.reload();
+          const x = document.createElement('span');
+          x.textContent = '✕'; x.title = 'Để sau'; x.style.cssText = 'cursor:pointer;padding:0 4px';
+          x.onclick = () => bar.remove();
+          bar.append(txt, btn, x);
+          (document.body || document.documentElement).appendChild(bar);
+        }
+      }).catch(() => {});
+    }
+  } catch (e) { console.warn('[Tự cập nhật] không báo được các tab:', e); }
+}
+chrome.runtime.onInstalled.addListener(d => {
+  if (!d || d.reason !== 'update') return;
+  const den = chrome.runtime.getManifest().version;
+  if (d.previousVersion && d.previousVersion === den) return;
+  bhytBaoTabCapNhat(d.previousVersion, den);
+});
+
 // =====================================================================
 // TRA KHOA CỦA HỒ SƠ TRÊN CHECKXML (checkxml.com.vn/records/<Mã LK>/) - chỉ đọc, dùng phiên đăng nhập checkxml
 // =====================================================================
