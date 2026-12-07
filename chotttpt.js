@@ -715,6 +715,16 @@
     if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
     // 3. Kiểm tra lại trên HIS; sai thì mở lại, sửa đúng, Lưu lại (tối đa 2 lần)
     const want = { tenTtv, mau: filled ? mau.html : '' };
+    // HIS: lần Lưu ĐẦU TIÊN (tạo kết quả mới) luôn ghi tên thủ thuật viên = user đăng nhập, chỉ lần Lưu sau mới nhận đúng tên
+    // -> luôn mở lại và Lưu lần 2
+    {
+      const k1 = await ketQua(j.bn, j.madv).catch(() => null);
+      const ten1 = k1 ? String(k1.BACSI_PTTT || '').split(':')[0].trim() : '';
+      if (ten1 !== tenTtv) {
+        log(`  🔧 Lần lưu đầu HIS ghi tên "${ten1 || '?'}" -> mở lại, lưu lần 2 với tên "${tenTtv}"`);
+        try { await suaKq(x, dmy, want, log); } catch (e) { log(`  ⚠ Lưu lần 2 lỗi: ${e.message}`); }
+      }
+    }
     for (let lan = 1; ; lan++) {
       const sai = await kiemTraKq(x, want);
       if (!sai.length) { log(lan === 1 ? '  ✔ Kiểm tra lại: đúng giờ, người làm, máy' + (want.mau ? ', trình tự' : '') : `  ✔ Đã sửa xong (lần ${lan - 1}), kiểm tra lại đúng`); break; }
