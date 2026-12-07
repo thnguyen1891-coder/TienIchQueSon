@@ -972,6 +972,34 @@
   // Ca đã chốt mà ngày/giờ BĐ-KT lưu trên HIS nằm ngoài ngày đang xem (VD HIS tự đặt giờ BĐ = lúc bấm Lưu)
   const gioSai = d => d.bd == null || d.kt == null || d.bd < 0 || d.kt > 1440 || d.bd >= d.kt;
   const gioTxt = d => d.kq ? `${d.kq.NGAYPTTT_1 || '?'} ${d.kq.GIOPTTT_1 || '?'} → ${d.kq.NGAYPTTT_KT1 || '?'} ${d.kq.GIOPTTT_KT1 || '?'}` : '?';
+  // bản 2.4.51 ghi nhầm "Đã+thực hiện" vào cột Kết quả
+  const kqLoi = d => !!d.kqDv && d.kqDv !== KQ_TEXT && d.kqDv.replace(/\+/g, ' ') === KQ_TEXT;
+  const ktOk = d => d.kt != null && d.kt > 0 && d.kt <= 1440;
+  // Sửa ca đã chốt: cột Kết quả "Đã+thực hiện" -> "Đã thực hiện"; giờ BĐ bị HIS đổi thành lúc ghi Kết quả
+  // -> giờ BĐ = giờ KT (vẫn đúng) - thời lượng dịch vụ; lưu lại giờ + tên, kiểm tra lại
+  async function suaCaDaChot(day, list, log, onEach) {
+    let ok = 0;
+    for (const [k, d] of list.entries()) {
+      if (stop) break;
+      onEach && onEach(k);
+      const rule = ruleOf(d.ten);
+      const bd = !gioSai(d) ? d.bd : (ktOk(d) && rule && rule.dur ? d.kt - rule.dur : null);
+      log(`🔧 ${d.bn.TENBENHNHAN} · ${d.ten}: ${[kqLoi(d) ? `cột Kết quả "${d.kqDv}"` : '', gioSai(d) ? `giờ đã lưu ${gioTxt(d)}` : ''].filter(Boolean).join(', ')}`);
+      if (bd == null || bd < 0 || !d.p) { log('  ⚠ Không biết giờ/người làm đúng - bấm "Hủy đã chốt" ca này rồi chốt lại'); continue; }
+      const tenTtv = staffName(d.p);
+      if (kqLoi(d)) await ghiDaThucHien(d, log).catch(e => log('  ⚠ Cột Kết quả: ' + e.message));
+      const x = { j: d, p: d.p, may: d.may, bd, kt: d.kt };
+      const want = { tenTtv, mau: '', daFirst: true };
+      log(`  -> lưu lại ${day.dmy} ${hm(bd)}-${hm(d.kt)} · ${tenTtv}`);
+      for (let lan = 1; lan <= 2; lan++) {
+        try { await suaKq(x, day.dmy, want, log); } catch (e) { log(`  ⚠ Lưu lại lỗi: ${e.message}`); }
+        const sai = await kiemTraKq(x, want, day.dmy);
+        if (!sai.length) { ok++; d.bd = bd; d.kqDv = KQ_TEXT; d.kq = await ketQua(d.bn, d.madv).catch(() => d.kq); log('  ✔ Đã sửa, kiểm tra lại đúng'); break; }
+        log(`  ⚠ Kiểm tra lại còn sai: ${sai.join('; ')}${lan < 2 ? ' -> thử lại' : ' - kiểm tra tay'}`);
+      }
+    }
+    return ok;
+  }
   async function suaTenDaChot(day, list, log, onEach) {
     let ok = 0;
     for (const [k, d] of list.entries()) {
@@ -1433,7 +1461,9 @@
         const st = saiTenList(day);
         if (st.length) log(`⚠ ${st.length} ca đã chốt bị HIS ghi tên thủ thuật viên = user đăng nhập (${st.map(d => `${d.bn.TENBENHNHAN} · ${d.ten}`).join('; ')}) - bấm "Chốt" để lưu lại tên đúng.`);
         const gs = day.done.filter(gioSai);
-        if (gs.length) log(`⚠ ${gs.length} ca đã chốt có ngày/giờ lưu sai, không thuộc ngày ${day.dmy}: ${gs.map(d => `${d.bn.TENBENHNHAN} · ${d.ten} (${gioTxt(d)})`).join('; ')} - bấm "Hủy đã chốt" các ca này rồi chốt lại.`);
+        if (gs.length) log(`⚠ ${gs.length} ca đã chốt có ngày/giờ lưu sai, không thuộc ngày ${day.dmy}: ${gs.map(d => `${d.bn.TENBENHNHAN} · ${d.ten} (${gioTxt(d)})`).join('; ')} - bấm "Chốt" để tự sửa (giờ BĐ = giờ KT - thời lượng).`);
+        const kl = day.done.filter(d => kqLoi(d) && !gioSai(d));
+        if (kl.length) log(`⚠ ${kl.length} ca đã chốt có cột Kết quả "Đã+thực hiện" - bấm "Chốt" để tự sửa.`);
         if (ev instanceof Event) notify(`Tải DS ngày ${day.dmy} xong: ${day.items.length} chưa chốt, ${day.done.length} đã chốt`);
         if (isWeekend(iso)) log('⚠ Thứ 7/Chủ nhật: theo lịch sử, khoa chỉ sắc thuốc, không làm thủ thuật - các thủ thuật xếp hôm nay sẽ có cảnh báo.');
         renderStaff();
@@ -1637,24 +1667,19 @@
     $('.ct-go').addEventListener('click', async () => {
       if (running || !day) { if (!day) status('Bấm "Tải DS" trước.'); return; }
       const list = plan.filter(x => x.ck);
-      const saiTen = saiTenList(day);
-      // bản 2.4.51 ghi nhầm "Đã+thực hiện" vào cột Kết quả -> sửa lại
-      const kqLoi = day.done.filter(j => j.kqDv && j.kqDv !== KQ_TEXT && j.kqDv.replace(/\+/g, ' ') === KQ_TEXT);
-      if (!list.length && !saiTen.length && kqLoi.length) {
-        running = true; busyUi(true); $('.ct-log').innerHTML = '';
-        try {
-          for (const j of kqLoi) { log(`${j.bn.TENBENHNHAN} · ${j.ten}: sửa cột Kết quả "${j.kqDv}"`); await ghiDaThucHien(j, log).catch(e => log('  ⚠ ' + e.message)); j.kqDv = KQ_TEXT; }
-        } finally { running = false; busyUi(false); }
-        return;
-      }
-      if (!list.length && !saiTen.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
+      // Ca đã chốt cần sửa (bản 2.4.51-2.4.53): cột Kết quả "Đã+thực hiện" và/hoặc giờ BĐ bị HIS đổi thành lúc ghi Kết quả.
+      // Có chữ trong ô "Lọc" thì chỉ sửa ca khớp.
+      const loc = low($('.ct-find').value || '').trim();
+      const suaCa = day.done.filter(d => (kqLoi(d) || gioSai(d)) && (!loc || low(`${d.bn.TENBENHNHAN} ${d.ten}`).includes(loc)));
+      const saiTen = saiTenList(day).filter(d => !suaCa.includes(d));
+      if (!list.length && !saiTen.length && !suaCa.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
       if (list.some(x => x.bd == null)) { status('Có dịch vụ chưa xếp giờ - bấm "Xếp lịch" trước.'); return; }
       const iss = showIssues();
       const bad = list.filter(x => x.err || iss.get(x) || !x.p);
       if (bad.length) { status(`Còn ${bad.length} dịch vụ lỗi (dòng đỏ) - sửa hoặc bỏ tick rồi chốt lại.`); return; }
       if (!armed || Date.now() - armed > 10000) {
         armed = Date.now();
-        $('.ct-go').textContent = list.length ? `Bấm lần nữa: chốt ${list.length} dịch vụ` : `Bấm lần nữa: sửa tên ${saiTen.length} ca`;
+        $('.ct-go').textContent = list.length ? `Bấm lần nữa: chốt ${list.length} dịch vụ` : `Bấm lần nữa: sửa ${saiTen.length + suaCa.length} ca đã chốt`;
         $('.ct-go').classList.add('armed');
         status(`Chốt ${list.length} dịch vụ ngày ${day.dmy}: mỗi dịch vụ chọn BN -> Lưu máy -> mở kết quả -> điền giờ BĐ/KT + Bác sĩ TTPT -> Lưu; chốt hết phiếu thì lưu Ngày thực hiện ngoài = giờ BĐ sớm nhất.\nBấm lại nút trong 10 giây để bắt đầu.`);
         return;
@@ -1670,13 +1695,14 @@
           prog(i, list.length + saiTen.length, 'Chốt - dịch vụ');
           log(`${i + 1}. ${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${hm(x.bd)}-${hm(x.kt)} · ${shortName(x.p)}${x.may !== '0' ? ' · ' + ((mayList().find(m => m.id === x.may) || {}).ten || x.may) : ''}`);
           try {
+            // Ghi cột Kết quả TRƯỚC: lệnh ghi Kết quả của HIS đặt lại giờ BĐ = giờ hiện tại -> chốt (lưu giờ) phải làm sau
+            await ghiDaThucHien(x.j, log).catch(e => log('  ⚠ Cột Kết quả: ' + e.message));
             const extra = await chotOne(x, day.dmy, log);
             extra.forEach(t => log('  ℹ ' + t));
             log('  ✅ Đã chốt');
             sum.ok++;
             x.ck = false; x.doneNow = true;
             day.done.push(Object.assign({}, x.j, { p: x.p, may: x.may, bd: x.bd, kt: x.kt }));
-            await ghiDaThucHien(x.j, log).catch(e => log('  ⚠ Cột Kết quả: ' + e.message));
             await luuNgayThPhieu(x.j, day, log).catch(e => log('  ⚠ ' + e.message));
           } catch (e) {
             sum.err++; log('  ❌ ' + e.message);
@@ -1692,15 +1718,15 @@
           stOk = await suaTenDaChot(day, saiTen, log, k => prog(list.length + k, list.length + stN, 'Chốt - sửa tên'));
           log(`—— Sửa tên ca đã chốt: ✔ ${stOk}/${stN}`);
         }
-        for (const j of kqLoi) {
-          if (stop) break;
-          log(`${j.bn.TENBENHNHAN} · ${j.ten}: sửa cột Kết quả "${j.kqDv}"`);
-          await ghiDaThucHien(j, log).catch(e => log('  ⚠ ' + e.message)); j.kqDv = KQ_TEXT;
+        let scOk = 0;
+        if (suaCa.length && !stop) {
+          scOk = await suaCaDaChot(day, suaCa, log, k => prog(k, suaCa.length, 'Chốt - sửa ca đã chốt'));
+          log(`—— Sửa ca đã chốt (Kết quả / giờ): ✔ ${scOk}/${suaCa.length}`);
         }
         progEnd(stop ? 'Đã dừng' : 'Chốt xong');
         if (list.length) log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
-        const loi = sum.err + (stN - stOk);
-        const tb = [list.length ? `${sum.ok} chốt thành công` : '', stN ? `${stOk}/${stN} ca sửa tên` : ''].filter(Boolean).join(', ');
+        const loi = sum.err + (stN - stOk) + (suaCa.length - scOk);
+        const tb = [list.length ? `${sum.ok} chốt thành công` : '', stN ? `${stOk}/${stN} ca sửa tên` : '', suaCa.length ? `${scOk}/${suaCa.length} ca sửa giờ/Kết quả` : ''].filter(Boolean).join(', ');
         notify(loi ? `Xong: ${tb}, ${loi} lỗi - xem nhật ký` : `Xong: ${tb}`, !loi && !stop);
         plan = plan.filter(x => !x.doneNow);
         renderList();
