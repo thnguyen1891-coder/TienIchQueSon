@@ -679,13 +679,21 @@
     // Trình tự thủ thuật: dịch vụ CHƯA lưu trình tự trên HIS + có mẫu -> điền nguyên mẫu.
     // Không dựa vào ô soạn thảo lúc mở hộp: HIS có thể còn để nội dung của dịch vụ vừa chốt trước / nạp chậm rồi ghi đè.
     let filled = false;
-    const mau = cfg.dienTrinhTu !== false && mauCache[j.madv];
+    let mau = cfg.dienTrinhTu !== false && mauCache[j.madv];
     const okMau = h => plainLen(h) >= Math.max(1, Math.floor(plainLen(mau.html) * 0.8));
-    if (mau && mau.html) {
+    const kq0 = await ketQua(j.bn, j.madv).catch(() => null);
+    if ((mau && mau.html) || (kq0 && plainLen(kq0.TRINHTU_TT_PT))) {
       try {
-        const kq0 = await ketQua(j.bn, j.madv).catch(() => null);
-        if (kq0 && plainLen(kq0.TRINHTU_TT_PT)) log('  ℹ Dịch vụ đã có trình tự trên HIS - giữ nguyên');
-        else {
+        if (kq0 && plainLen(kq0.TRINHTU_TT_PT)) {
+          // Giữ trình tự đang có - nhưng phải chắc ô soạn thảo đang chứa nó, trống thì Lưu sẽ xóa mất
+          const cu = String(kq0.TRINHTU_TT_PT);
+          const okCu = h => plainLen(h) >= Math.max(1, Math.floor(plainLen(cu) * 0.8));
+          let co = false;
+          for (let k = 0; k < 6 && !(co = okCu((await mainCall('getTrinhTu')).html)); k++) await sleep(500);
+          for (let k = 0; k < 3 && !co; k++) { await mainCall('setTrinhTu', { html: cu }); await sleep(600); co = okCu((await mainCall('getTrinhTu')).html); }
+          if (co) { filled = true; mau = { html: cu }; log('  ℹ Dịch vụ đã có trình tự trên HIS - giữ nguyên'); }
+          else log('  ⚠ Ô trình tự trống, không nạp lại được trình tự cũ - kiểm tra tay');
+        } else {
           for (let k = 0; k < 3 && !filled; k++) {
             const r = await mainCall('setTrinhTu', { html: mau.html });
             if (!r.ok) { log(`  ⚠ Không điền được trình tự: ${r.err || '?'}`); break; }
@@ -782,6 +790,10 @@
   // Mở lại kết quả, điền lại giờ / người làm / máy / trình tự theo lịch rồi Lưu
   async function suaKq(x, dmy, want, log) {
     const j = x.j;
+    // Trình tự phải GIỮ khi lưu lại: lấy từ kết quả đang lưu trên HIS, không có thì dùng mẫu
+    const kq0 = await ketQua(j.bn, j.madv).catch(() => null);
+    const trinh = plainLen(kq0 && kq0.TRINHTU_TT_PT) ? String(kq0.TRINHTU_TT_PT)
+      : (want.mau || (cfg.dienTrinhTu !== false && mauCache[j.madv] && mauCache[j.madv].html) || '');
     let sv = await chonDv(j, dmy);
     if (x.may && x.may !== '0' && cell(sv, 'list_xn_bhyt', 'STT_MAMAY') !== x.may) {
       setVal('sttMayTTPT', x.may);
@@ -798,8 +810,17 @@
     await sleep(800);
     setVal('ngaypttt', dmy); setVal('giopttt', `${hm(x.bd)}:00`);
     setVal('thoigiankt', dmy); setVal('giokt', `${hm(x.kt)}:00`);
-    if (want.mau) {
-      try { const cur = await mainCall('getTrinhTu'); if (!plainLen(cur.html)) { await mainCall('setTrinhTu', { html: want.mau }); await sleep(600); } } catch (_) {}
+    if (trinh) {
+      // HIS nạp trình tự cũ vào ô soạn thảo chậm -> chờ; vẫn trống thì tự điền lại (nếu không, Lưu sẽ XÓA trình tự)
+      const coTT = async () => { try { return plainLen((await mainCall('getTrinhTu')).html) > 0; } catch (_) { return false; } };
+      let co = false;
+      for (let k = 0; k < 6 && !(co = await coTT()); k++) await sleep(500);
+      for (let k = 0; k < 3 && !co; k++) {
+        try { await mainCall('setTrinhTu', { html: trinh }); } catch (_) {}
+        await sleep(600);
+        co = await coTT();
+      }
+      if (!co) { $id('bt_ttpt_dong')?.click(); throw new Error('Ô trình tự trống, không điền lại được - không Lưu để khỏi mất trình tự'); }
     }
     setVal('ma_bacsipttt', x.p); setVal('bacsipttt', want.tenTtv);
     await sleep(300);
