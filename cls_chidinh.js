@@ -527,8 +527,14 @@
       next = Math.min(m + 1, 1439);
       return fmtMin(m);
     };
+    // tiến độ: mở hộp CLS (1) + từng dịch vụ + Lưu phiếu điều trị (1)
+    const tong = items.length + 2;
+    const pg = (a, lb) => opt.prog && opt.prog(a, tong, lb);
+    pg(0, 'Mở hộp CLS');
     await openCls(stt, log);
+    pg(1, 'Chỉ định');
     const sum = { ok: [], miss: [], dup: [] };
+    let xong = 0;
     try {
       for (const t of ['xn', 'cdha', 'tt']) {
         const list = items.filter(x => x.t === t);
@@ -536,8 +542,9 @@
         if (stop) throw new Error('Đã dừng');
         const r = await orderType(t, list, log, opt);
         sum.ok.push(...r.ok); sum.miss.push(...r.miss); sum.dup.push(...r.dup);
+        xong += list.length; pg(1 + xong, 'Chỉ định');
       }
-    } finally { await closeCls(stt, log); }
+    } finally { pg(1 + xong, 'Lưu phiếu điều trị'); await closeCls(stt, log); }
     if (norm(ctx().name) !== norm(pt.name)) log('⚠ Họ tên BN trên HIS đã đổi trong lúc chạy - kiểm tra lại');
     return sum;
   }
@@ -598,9 +605,13 @@
   }
 
   // ---- Xóa phiếu CLS: Sửa -> Chỉ định CLS -> hộp từng loại -> bấm phiếu -> Xóa -> HIS hỏi "Bạn có muốn xóa ... phiếu X" -> Đồng ý ----
-  async function deleteRun(stt, list, log, policy) {
+  async function deleteRun(stt, list, log, policy, prog) {
     const res = { ok: [], fail: [] };
+    const tong = list.length + 2;
+    const pg = lb => prog && prog(Math.min(tong - 1, 1 + res.ok.length + res.fail.length), tong, lb);
+    prog && prog(0, tong, 'Mở hộp CLS');
     await openCls(stt, log);
+    pg('Xóa phiếu');
     try {
       for (const t of ['xn', 'cdha', 'tt']) {
         const mine = list.filter(x => x.t === t);
@@ -621,6 +632,7 @@
               pp => { if (!asked && /xóa/i.test(pp.text) && pp.text.includes(p.so)) { asked = true; return 'ok'; } return null; });
             if (v) { log(`  🗑 Đã xóa ${T.short} ${p.so}${p.dvs && p.dvs.length ? ': ' + p.dvs.join('; ') : ''}`); res.ok.push(p); }
             else { log(`  ⚠ Chưa xóa được ${p.so}`); res.fail.push(p); }
+            pg('Xóa phiếu');
             await sleep(500);
           }
         } finally {
@@ -628,7 +640,7 @@
           if (shown($id(T.dong))) { $id(T.dong).click(); await sleep(700); }
         }
       }
-    } finally { await closeCls(stt, log); }
+    } finally { pg('Lưu phiếu điều trị'); await closeCls(stt, log); }
     return res;
   }
 
@@ -679,6 +691,7 @@
       </div>
       <div class="cl-actions"><button type="button" class="cl-go">Chỉ định</button><button type="button" class="cl-stop" disabled>Dừng</button></div>
       <div class="cl-status"></div>
+      <div class="cl-prog" style="display:none"><div class="cl-prog-bar"></div><span class="cl-prog-txt"></span></div>
       <div class="cl-log"></div>`;
     document.body.appendChild(panel);
     const $ = s => panel.querySelector(s);
@@ -706,6 +719,20 @@
     const log = m => {
       const box = $('.cl-log'); const d = document.createElement('div'); d.textContent = m; box.appendChild(d); box.scrollTop = 1e9;
       const pn = box.closest('#bhyt-cls-panel'); if (pn) pn.scrollTop = pn.scrollHeight;
+    };
+    // Thanh tiến độ ngay trên LOG
+    let progTimer = null;
+    const prog = (a, b, label = '') => {
+      const box = $('.cl-prog'); clearTimeout(progTimer);
+      const pct = b > 0 ? Math.max(0, Math.min(100, Math.round(a * 100 / b))) : 0;
+      box.style.display = ''; box.classList.remove('done');
+      $('.cl-prog-bar').style.width = pct + '%';
+      $('.cl-prog-txt').textContent = `${label ? label + ' · ' : ''}${pct}%`;
+    };
+    const progEnd = (msg = 'Hoàn thành') => {
+      const box = $('.cl-prog'); if (box.style.display === 'none') return;
+      $('.cl-prog-bar').style.width = '100%'; $('.cl-prog-txt').textContent = `${msg} · 100%`; box.classList.add('done');
+      clearTimeout(progTimer); progTimer = setTimeout(() => { box.style.display = 'none'; }, 5000);
     };
     const disarm = () => { armed = 0; $('.cl-go').textContent = 'Chỉ định'; $('.cl-go').classList.remove('armed'); };
     const line = (x, btn) => `<div class="cl-it" data-k="${esc(x.k)}"><span class="cl-tag cl-${x.t}">${TAG[x.t]}</span>` +
@@ -779,9 +806,11 @@
       $('.cl-go').disabled = $('.cl-del').disabled = true; $('.cl-stop').disabled = false; $('.cl-log').innerHTML = '';
       log(`${c.name} - phiếu ${stt}: xóa ${list.length} phiếu CLS`);
       try {
-        const r = await deleteRun(stt, list, log, $('.cl-pol').value);
+        const r = await deleteRun(stt, list, log, $('.cl-pol').value, prog);
         log(`—— Kết quả: 🗑 ${r.ok.length} đã xóa | ⚠ ${r.fail.length} chưa xóa được`);
+        progEnd(`Xóa xong ${r.ok.length}/${list.length}`);
       } catch (e) {
+        progEnd('Dừng vì lỗi');
         log('❌ ' + e.message);
         await closePopup(true).catch(() => {});
         log('⚠ Kiểm tra lại hộp Cận lâm sàng / phiếu điều trị trên HIS (có thể đang mở dở).');
@@ -934,11 +963,14 @@
       log(`${c.name} - phiếu ${stt}: ${items.length} dịch vụ - ${opt.mode === 'rieng' ? 'mỗi DV 1 phiếu' : `chung phiếu${opt.gop ? ', thêm vào phiếu sẵn có' : ''}`}` +
         ` - HIS hỏi: ${opt.policy === 'wait' ? 'chờ bạn chọn' : 'tự Tiếp tục'}`);
       try {
+        opt.prog = prog;
         const r = await run(stt, items, log, opt);
         log(`—— Kết quả: ✅ ${r.ok.length} đã chỉ định | ⏭ ${r.dup.length} đã có sẵn | ⚠ ${r.miss.length} không làm được`);
+        progEnd(`Chỉ định xong ${r.ok.length}/${items.length}`);
         r.miss.forEach(x => log(`  ⚠ ${x.dmdc} ${x.ten}`));
         if (r.ok.length || r.dup.length) { [...r.ok, ...r.dup].forEach(x => { picked.delete(x.k); riengSet.delete(x.k); }); renderSel(); renderRes(); }
       } catch (e) {
+        progEnd(e.message === 'Đã dừng' ? 'Đã dừng' : 'Dừng vì lỗi');
         log('❌ ' + e.message);
         await closePopup(true).catch(() => {});
         log('⚠ Kiểm tra lại hộp Cận lâm sàng / phiếu điều trị trên HIS (có thể đang mở dở).');
@@ -1008,6 +1040,10 @@
     #bhyt-cls-panel .cl-log { flex-shrink: 0; overflow: auto; min-height: 60px; max-height: 35vh; margin: 0 10px 8px; padding: 6px 8px; white-space: pre-wrap;
       word-break: break-word; font: 12.5px/1.45 Consolas, monospace; background: #f4faf9; border: 1px solid #cfe8e4; border-radius: 4px; }
     #bhyt-cls-panel .cl-log:empty { display: none; }
+    #bhyt-cls-panel .cl-prog { position: relative; flex-shrink: 0; height: 18px; margin: 2px 10px 4px; background: #e0f2f1; border: 1px solid #80cbc4; border-radius: 9px; overflow: hidden; }
+    #bhyt-cls-panel .cl-prog-bar { height: 100%; width: 0; background: linear-gradient(90deg, #26a69a, #00897b); transition: width .3s; }
+    #bhyt-cls-panel .cl-prog.done .cl-prog-bar { background: #43a047; }
+    #bhyt-cls-panel .cl-prog-txt { position: absolute; inset: 0; text-align: center; font: bold 11px/18px Arial; color: #004d40; text-shadow: 0 0 3px #fff; }
   `;
   document.documentElement.appendChild(style);
 

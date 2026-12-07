@@ -904,10 +904,11 @@
     const bo = s => s.replace(/^[^.]*\.\s*/, '').trim();
     return day.done.filter(d => d.p && d.kq && d.p !== u.ma && staffOf(d.p) && tenLuu(d.kq) !== staffName(d.p) && bo(tenLuu(d.kq)) === bo(u.ten));
   }
-  async function suaTenDaChot(day, list, log) {
+  async function suaTenDaChot(day, list, log, onEach) {
     let ok = 0;
-    for (const d of list) {
+    for (const [k, d] of list.entries()) {
       if (stop) break;
+      onEach && onEach(k);
       const tenTtv = staffName(d.p);
       log(`🔧 ${d.bn.TENBENHNHAN} · ${d.ten}: tên thủ thuật viên đang là "${tenLuu(d.kq)}" -> lưu lại "${tenTtv}"`);
       const x = { j: d, p: d.p, may: d.may, bd: d.bd, kt: d.kt };
@@ -1033,6 +1034,7 @@
         <button type="button" class="ct-huy" title="Hủy kết quả các ca đã chốt đang tick (Hiện ca đã chốt -> tick). HIS hủy CẢ phiếu chứa dịch vụ đó">🗑 Hủy đã chốt</button>
       </div>
       <div class="ct-status"></div>
+      <div class="ct-prog" style="display:none"><div class="ct-prog-bar"></div><span class="ct-prog-txt"></span></div>
       <div class="ct-log"></div>`;
     document.body.appendChild(panel);
     const $ = s => panel.querySelector(s);
@@ -1047,6 +1049,20 @@
       box.scrollTop = 1e9;
     };
     const status = m => { $('.ct-status').textContent = m; };
+    // Thanh tiến độ ngay trên LOG: prog(đã xong, tổng, 'Chốt') -> "Chốt 3/10 · 30%"; progEnd() -> 100% rồi tự ẩn
+    let progTimer = null;
+    const prog = (a, b, label = '') => {
+      const box = $('.ct-prog'); clearTimeout(progTimer);
+      const pct = b > 0 ? Math.max(0, Math.min(100, Math.round(a * 100 / b))) : 0;
+      box.style.display = ''; box.classList.remove('done');
+      $('.ct-prog-bar').style.width = pct + '%';
+      $('.ct-prog-txt').textContent = `${label ? label + ' ' : ''}${a}/${b} · ${pct}%`;
+    };
+    const progEnd = (msg = 'Hoàn thành') => {
+      const box = $('.ct-prog'); if (box.style.display === 'none') return;
+      $('.ct-prog-bar').style.width = '100%'; $('.ct-prog-txt').textContent = `${msg} · 100%`; box.classList.add('done');
+      clearTimeout(progTimer); progTimer = setTimeout(() => { box.style.display = 'none'; }, 5000);
+    };
     // Thông báo khi xong 1 thao tác: hộp nổi giữa màn hình (xanh = thành công, cam = có lỗi), bấm để đóng / tự ẩn
     const notify = (msg, ok = true) => {
       document.getElementById('bhyt-ttpt-toast')?.remove();
@@ -1199,7 +1215,9 @@
         running = true; stop = false; busyUi(true); t.disabled = true;
         try {
           log(`📝 Học mẫu trình tự thủ thuật ${tu} -> ${den} (cả viện)...`);
-          const r = await learnMau(tu, den, log, (a, b, n) => status(`Đang đọc ngày ${a}/${b} - ${n} ca đã chốt...`));
+          prog(0, 1, 'Học mẫu');
+          const r = await learnMau(tu, den, log, (a, b, n) => { status(`Đang đọc ngày ${a}/${b} - ${n} ca đã chốt...`); prog(a, b, 'Học mẫu - ngày'); });
+          progEnd('Học mẫu xong');
           const noTxt = Object.values(r.by).filter(o => !Object.keys(o.txt).length).map(o => o.ten);
           log(`✅ Đọc ${r.n} ca đã chốt: có mẫu cho ${r.k} dịch vụ.${noTxt.length ? ` Dịch vụ chưa từng ghi trình tự: ${noTxt.join(', ')}.` : ''}`);
           notify(`Học mẫu thành công: ${r.k} dịch vụ`);
@@ -1316,13 +1334,14 @@
         if (!iso) throw new Error('Chọn ngày');
         status('Đang tải...');
         // tải cả viện: người/máy dùng chung giữa các khoa -> lịch bận phải tính đủ; khoa chỉ để lọc hiển thị
-        day = await loadDay(iso, null, (a, b) => status(`Đang tải ${a}/${b} BN...`));
+        prog(0, 1, 'Tải DS');
+        day = await loadDay(iso, null, (a, b) => { status(`Đang tải ${a}/${b} BN...`); prog(a, b, 'Tải DS - BN'); });
         // giờ y lệnh của các BÁC SĨ có trong nhóm làm thủ thuật (BN nội trú của khoa)
         const docs = [...new Set(cfg.groups.flatMap(g => g.staff))].filter(id => staffOf(id)?.bs);
         day.yl = new Map();
         if (docs.length) {
           try {
-            day.yl = await ylenhTimes(iso, day.dmy, mainKhoa(), docs, (a, b) => status(`Đang đọc giờ y lệnh của bác sĩ ${a}/${b} BN nội trú...`));
+            day.yl = await ylenhTimes(iso, day.dmy, mainKhoa(), docs, (a, b) => { status(`Đang đọc giờ y lệnh của bác sĩ ${a}/${b} BN nội trú...`); prog(a, b, 'Đọc giờ y lệnh - BN'); });
             const nyl = [...day.yl.values()].reduce((k, a) => k + a.length, 0);
             log(`Giờ y lệnh của ${docs.length} bác sĩ (lập tờ ĐT + chỉ định CLS, BN nội trú của khoa): ${nyl} lần - không xếp thủ thuật đè lên.`);
           } catch (e) { log('⚠ Không đọc được giờ y lệnh của bác sĩ: ' + e.message); }
@@ -1337,8 +1356,8 @@
         if (ev instanceof Event) notify(`Tải DS ngày ${day.dmy} xong: ${day.items.length} chưa chốt, ${day.done.length} đã chốt`);
         if (isWeekend(iso)) log('⚠ Thứ 7/Chủ nhật: theo lịch sử, khoa chỉ sắc thuốc, không làm thủ thuật - các thủ thuật xếp hôm nay sẽ có cảnh báo.');
         renderStaff();
-        renderList(); status('');
-      } catch (e) { status('❌ ' + e.message); } finally { running = false; busyUi(false); }
+        renderList(); status(''); progEnd('Tải DS xong');
+      } catch (e) { status('❌ ' + e.message); progEnd('Tải DS lỗi'); } finally { running = false; busyUi(false); }
     };
     $('.ct-load').addEventListener('click', load);
     $('.ct-day').addEventListener('change', () => { day = null; plan = []; renderList(); disarm(); });
@@ -1454,6 +1473,7 @@
           const sp = sps[i];
           const js = svs.filter(j => j.bn.SO_PHIEU === sp);
           status(`Đang hủy ${i + 1}/${sps.length}: ${js[0].bn.TENBENHNHAN}`);
+          prog(i, sps.length, 'Hủy - phiếu');
           lg(`${i + 1}. ${js[0].bn.TENBENHNHAN} · ${js.map(j => j.ten).join(', ')}`);
           try {
             await huyPhieu(sp, day.dmy);
@@ -1471,6 +1491,7 @@
           } catch (e) { sum.err++; lg('  ❌ ' + e.message); await closePopup().catch(() => {}); }
         }
         lg(`—— Hủy: ✅ ${sum.ok} | ❌ ${sum.err}`);
+        progEnd(stop ? 'Đã dừng' : `Hủy xong ${sum.ok}/${sps.length}`);
         notify(sum.err ? `Hủy xong: ${sum.ok} thành công, ${sum.err} lỗi - xem nhật ký` : `Hủy thành công ${sum.ok} phiếu`, !sum.err && !stop);
       } finally { running = false; busyUi(false); status(''); }
       await ensureList(day.dmy, false).catch(() => {});
@@ -1556,6 +1577,7 @@
           if (stop) { log('⛔ Đã dừng.'); break; }
           const x = list[i];
           status(`Đang chốt ${i + 1}/${list.length}: ${x.j.bn.TENBENHNHAN}`);
+          prog(i, list.length + saiTen.length, 'Chốt - dịch vụ');
           log(`${i + 1}. ${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${hm(x.bd)}-${hm(x.kt)} · ${shortName(x.p)}${x.may !== '0' ? ' · ' + ((mayList().find(m => m.id === x.may) || {}).ten || x.may) : ''}`);
           try {
             const extra = await chotOne(x, day.dmy, log);
@@ -1576,9 +1598,10 @@
         let stOk = 0, stN = 0;
         if (saiTen.length && !stop) {
           stN = saiTen.length;
-          stOk = await suaTenDaChot(day, saiTen, log);
+          stOk = await suaTenDaChot(day, saiTen, log, k => prog(list.length + k, list.length + stN, 'Chốt - sửa tên'));
           log(`—— Sửa tên ca đã chốt: ✔ ${stOk}/${stN}`);
         }
+        progEnd(stop ? 'Đã dừng' : 'Chốt xong');
         if (list.length) log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
         const loi = sum.err + (stN - stOk);
         const tb = [list.length ? `${sum.ok} chốt thành công` : '', stN ? `${stOk}/${stN} ca sửa tên` : ''].filter(Boolean).join(', ');
@@ -1669,6 +1692,10 @@
     #bhyt-ttpt-panel button:disabled { opacity: .5; cursor: default; }
     #bhyt-ttpt-panel .ct-status { white-space: pre-wrap; padding: 4px 10px; font-weight: bold; color: #00695c; border-top: 1px solid #ddd; }
     #bhyt-ttpt-panel .ct-status:empty { display: none; }
+    #bhyt-ttpt-panel .ct-prog { position: relative; flex-shrink: 0; height: 18px; margin: 2px 10px 4px; background: #e0f2f1; border: 1px solid #80cbc4; border-radius: 9px; overflow: hidden; }
+    #bhyt-ttpt-panel .ct-prog-bar { height: 100%; width: 0; background: linear-gradient(90deg, #26a69a, #00897b); transition: width .3s; }
+    #bhyt-ttpt-panel .ct-prog.done .ct-prog-bar { background: #43a047; }
+    #bhyt-ttpt-panel .ct-prog-txt { position: absolute; inset: 0; text-align: center; font: bold 11px/18px Arial; color: #004d40; text-shadow: 0 0 3px #fff; }
     #bhyt-ttpt-panel .ct-log { overflow: auto; min-height: 60px; max-height: 24vh; margin: 0 10px 8px; padding: 6px 8px; white-space: pre-wrap;
       word-break: break-word; font: 12.5px/1.45 Consolas, monospace; background: #f5fbfa; border: 1px solid #d3e8e5; border-radius: 4px; }
     #bhyt-ttpt-panel .ct-log:empty { display: none; }
