@@ -713,14 +713,92 @@
     if (shown(dlg)) $id('bt_ttpt_dong')?.click();
     await waitFor(() => !shown(dlg), 3000);
     if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
-    // 3. Đọc lại để chắc chắn
-    const kq = await ketQua(j.bn, j.madv).catch(() => null);
-    const okT = kq && kq.GIOPTTT_1 && kq.GIOPTTT_1.slice(0, 5) === hm(x.bd) && kq.GIOPTTT_KT1 && kq.GIOPTTT_KT1.slice(0, 5) === hm(x.kt);
-    const tenLuu = kq ? String(kq.BACSI_PTTT || '').split(':')[0].trim() : '';
-    if (kq && (String(kq.MA_BS_PTTP || '') !== x.p || tenLuu !== tenTtv)) log(`  ⚠ Thủ thuật viên lưu là ${kq.MA_BS_PTTP || '?'} / "${tenLuu}", không phải ${x.p} / "${tenTtv}" - kiểm tra tay`);
-    if (!okT) log(`  ⚠ Đọc lại chưa thấy đúng giờ (${kq ? `${kq.GIOPTTT_1}-${kq.GIOPTTT_KT1}` : 'không đọc được'}) - kiểm tra tay`);
-    if (filled && kq && !plainLen(kq.TRINHTU_TT_PT)) log('  ⚠ Đã điền trình tự nhưng đọc lại chưa thấy lưu - kiểm tra tay');
+    // 3. Kiểm tra lại trên HIS; sai thì mở lại, sửa đúng, Lưu lại (tối đa 2 lần)
+    const want = { tenTtv, mau: filled ? mau.html : '' };
+    for (let lan = 1; ; lan++) {
+      const sai = await kiemTraKq(x, want);
+      if (!sai.length) { log(lan === 1 ? '  ✔ Kiểm tra lại: đúng giờ, người làm, máy' + (want.mau ? ', trình tự' : '') : `  ✔ Đã sửa xong (lần ${lan - 1}), kiểm tra lại đúng`); break; }
+      if (lan > 2) { log(`  ⚠ Sửa 2 lần vẫn sai: ${sai.join('; ')} - kiểm tra tay`); break; }
+      log(`  🔧 Kiểm tra lại thấy sai: ${sai.join('; ')} -> sửa lần ${lan}`);
+      try { await suaKq(x, dmy, want, log); } catch (e) { log(`  ⚠ Sửa lần ${lan} lỗi: ${e.message}`); }
+    }
     return msgs.filter(t => !/cập nhật thành công/i.test(t));
+  }
+
+  // Đọc kết quả đã lưu trên HIS, trả danh sách chỗ sai so với lịch
+  async function kiemTraKq(x, want) {
+    const j = x.j;
+    const kq = await ketQua(j.bn, j.madv).catch(() => null);
+    if (!kq) return ['không đọc được kết quả'];
+    const sai = [];
+    if (!kq.GIOPTTT_1 || kq.GIOPTTT_1.slice(0, 5) !== hm(x.bd) || !kq.GIOPTTT_KT1 || kq.GIOPTTT_KT1.slice(0, 5) !== hm(x.kt))
+      sai.push(`giờ ${kq.GIOPTTT_1 || '?'}-${kq.GIOPTTT_KT1 || '?'} (đúng: ${hm(x.bd)}-${hm(x.kt)})`);
+    const tenLuu = String(kq.BACSI_PTTT || '').split(':')[0].trim();
+    if (String(kq.MA_BS_PTTP || '') !== x.p) sai.push(`mã người làm ${kq.MA_BS_PTTP || '?'} (đúng: ${x.p})`);
+    if (tenLuu !== want.tenTtv) sai.push(`tên người làm "${tenLuu}" (đúng: "${want.tenTtv}")`);
+    if (want.mau && !plainLen(kq.TRINHTU_TT_PT)) sai.push('trình tự trống');
+    if (x.may && x.may !== '0') {
+      const svs = await dsDichVu(j.bn, 0).catch(() => []).then(a => a.length ? a : dsDichVu(j.bn, 1).catch(() => []));
+      const d = svs.find(s => String(s.MA_DV) === j.madv);
+      const m = String((d && d.STT_MAMAY) || kq.STT_MAMAY || '');
+      if (m && m !== x.may) sai.push(`máy ${m} (đúng: ${x.may})`);
+    }
+    return sai;
+  }
+
+  // Chọn đúng phiếu + dịch vụ ở DS chưa/đã thực hiện (phiếu chốt hết thì HIS chuyển sang "đã thực hiện")
+  async function chonDv(j, dmy) {
+    const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === j.bn.SO_PHIEU);
+    let tr = null;
+    for (const da of [false, true]) {
+      await ensureList(dmy, da);
+      tr = find();
+      if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), 8000); tr = find(); }
+      if (tr) break;
+    }
+    if (!tr) throw new Error('Không thấy phiếu trong danh sách');
+    setVal('sophieu', '');
+    clickRow(tr);
+    if (!await waitFor(() => ($id('sophieu')?.value || '') === j.bn.SO_PHIEU, 8000)) throw new Error('Không chọn được phiếu');
+    await sleep(400);
+    await waitFor(() => !gridLoading('list_xn_bhyt'), 10000);
+    const sv = await waitFor(() => gridRows('list_xn_bhyt').find(t => cell(t, 'list_xn_bhyt', 'MA_DV') === j.madv), 8000);
+    if (!sv) throw new Error('Không thấy dịch vụ trong lưới');
+    clickRow(sv);
+    if (!await waitFor(() => ($id('madv')?.value || '') === j.madv, 5000)) throw new Error('Không chọn được dịch vụ');
+    return sv;
+  }
+
+  // Mở lại kết quả, điền lại giờ / người làm / máy / trình tự theo lịch rồi Lưu
+  async function suaKq(x, dmy, want, log) {
+    const j = x.j;
+    let sv = await chonDv(j, dmy);
+    if (x.may && x.may !== '0' && cell(sv, 'list_xn_bhyt', 'STT_MAMAY') !== x.may) {
+      setVal('sttMayTTPT', x.may);
+      $id('luuMayTTPT').click();
+      const m = await collectPopups(/thành công/i, 6000);
+      if (!m.some(t => /thành công/i.test(t))) log(`    ⚠ Lưu máy: ${m.join(' | ') || 'không thấy phản hồi'}`);
+      sv = await chonDv(j, dmy);
+    }
+    const dlg = $id('dialog_capnhatketquattpt');
+    sv.querySelector('td:not([aria-describedby$="_cb"])').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    if (!await waitFor(() => shown(dlg) && ($id('ngaychidinh_ct')?.value || ''), 8000)) throw new Error('Không mở được hộp kết quả');
+    await waitFor(() => ($id('phuongphappttt')?.value || '').trim(), 3000);
+    await waitFor(() => ($id('bacsipttt')?.value || '').trim(), 3000);
+    await sleep(800);
+    setVal('ngaypttt', dmy); setVal('giopttt', `${hm(x.bd)}:00`);
+    setVal('thoigiankt', dmy); setVal('giokt', `${hm(x.kt)}:00`);
+    if (want.mau) {
+      try { const cur = await mainCall('getTrinhTu'); if (!plainLen(cur.html)) { await mainCall('setTrinhTu', { html: want.mau }); await sleep(600); } } catch (_) {}
+    }
+    setVal('ma_bacsipttt', x.p); setVal('bacsipttt', want.tenTtv);
+    await sleep(300);
+    $id('luu_tt').click();
+    const msgs = await collectPopups(/cập nhật thành công/i, 10000);
+    await sleep(300);
+    if (shown(dlg)) $id('bt_ttpt_dong')?.click();
+    await waitFor(() => !shown(dlg), 3000);
+    if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
   }
 
   // Phiếu đã chốt hết dịch vụ -> "Ngày thực hiện" ngoài phiếu = ngày + giờ bắt đầu sớm nhất, bấm "Lưu thông tin"
@@ -733,26 +811,38 @@
     const bd = Math.max(0, Math.floor(Math.min(...done.map(d => d.bd))));
     // Chốt hết dịch vụ -> HIS tự chuyển phiếu sang DS "đã thực hiện" (Ngày thực hiện = giờ bấm Lưu) -> chọn phiếu ở DS đó
     const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === sp);
-    let tr = null;
-    for (const da of [true, false]) {
-      await ensureList(day.dmy, da);
-      tr = find();
-      if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), 8000); tr = find(); }
-      if (tr) break;
+    const chon = async () => {
+      let tr = null;
+      for (const da of [true, false]) {
+        await ensureList(day.dmy, da);
+        tr = find();
+        if (!tr) { $id('lammoi')?.click(); await sleep(600); await waitFor(() => !gridLoading('list_benhnhan') && find(), 8000); tr = find(); }
+        if (tr) break;
+      }
+      if (!tr) throw new Error('Không thấy phiếu để lưu Ngày thực hiện');
+      setVal('sophieu', '');
+      clickRow(tr);
+      if (!await waitFor(() => ($id('sophieu')?.value || '') === sp, 8000)) throw new Error('Không chọn được phiếu để lưu Ngày thực hiện');
+      await sleep(800);
+      if (!$id('ngaythuchien_cls') || !$id('giothuchien_cls') || !$id('luuthongtin')) throw new Error('Không thấy ô Ngày thực hiện / nút Lưu thông tin');
+    };
+    const dung = () => ($id('ngaythuchien_cls').value || '') === day.dmy && ($id('giothuchien_cls').value || '').slice(0, 5) === hm(bd);
+    // Lưu -> chọn lại phiếu (HIS nạp lại từ máy chủ) -> kiểm tra; sai thì Lưu lại (tối đa 3 lần)
+    for (let lan = 1; lan <= 3; lan++) {
+      await chon();
+      if (lan > 1 && dung()) { log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)} (kiểm tra lại đúng${lan > 2 ? `, đã sửa ${lan - 2} lần` : ''})`); return; }
+      if (lan > 1) log(`  🔧 Ngày thực hiện đang là ${$id('ngaythuchien_cls').value} ${$id('giothuchien_cls').value} -> lưu lại`);
+      setVal('ngaythuchien_cls', day.dmy); setVal('giothuchien_cls', `${hm(bd)}:00`);
+      $id('luuthongtin').click();
+      // HIS có thể không hiện chữ "thành công" -> chỉ báo lỗi khi HIS báo chặn (VD đã thanh toán viện phí)
+      const m = await collectPopups(/thành công/i, 5000);
+      const bad = m.filter(t => t && !/thành công/i.test(t));
+      if (bad.length) throw new Error(`Lưu Ngày thực hiện: HIS báo "${bad.join(' | ')}"`);
+      await sleep(800);
     }
-    if (!tr) throw new Error('Không thấy phiếu để lưu Ngày thực hiện');
-    setVal('sophieu', '');
-    clickRow(tr);
-    if (!await waitFor(() => ($id('sophieu')?.value || '') === sp, 8000)) throw new Error('Không chọn được phiếu để lưu Ngày thực hiện');
-    await sleep(800);
-    if (!$id('ngaythuchien_cls') || !$id('giothuchien_cls') || !$id('luuthongtin')) throw new Error('Không thấy ô Ngày thực hiện / nút Lưu thông tin');
-    setVal('ngaythuchien_cls', day.dmy); setVal('giothuchien_cls', `${hm(bd)}:00`);
-    $id('luuthongtin').click();
-    // HIS có thể không hiện chữ "thành công" -> chỉ báo lỗi khi HIS báo chặn (VD đã thanh toán viện phí)
-    const m = await collectPopups(/thành công/i, 5000);
-    const bad = m.filter(t => t && !/thành công/i.test(t));
-    if (bad.length) throw new Error(`Lưu Ngày thực hiện: HIS báo "${bad.join(' | ')}"`);
-    log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)}`);
+    await chon();
+    if (dung()) log(`  ✅ Ngày thực hiện phiếu: ${day.dmy} ${hm(bd)} (đã sửa 2 lần)`);
+    else throw new Error(`Ngày thực hiện vẫn là ${$id('ngaythuchien_cls').value} ${$id('giothuchien_cls').value}, không phải ${day.dmy} ${hm(bd)} - kiểm tra tay`);
   }
 
   // Hủy kết quả 1 phiếu: giống thao tác tay - chọn phiếu ở DS -> chuột phải "Hủy kết quả" -> Đồng ý (HIS hủy CẢ phiếu, ghi lịch sử)
