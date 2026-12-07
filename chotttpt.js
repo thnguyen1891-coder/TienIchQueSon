@@ -104,6 +104,10 @@
 
   // ---- Cấu hình (lưu trên máy) ----
   const CFG_KEY = 'chotTtptCfg';
+  // Mẻ sắc thuốc cố định: mẻ 2 giờ + nghỉ 1 phút
+  const ME_MAC_DINH = '07:52, 09:53, 11:54, 13:55';
+  // "07:52, 09:53" -> [472, 593] (phút, tăng dần); trống -> [] (xếp mẻ tự động theo giờ chỉ định như cũ)
+  const meSlots = r => [...new Set(String((r && r.meCoDinh) || '').split(/[,;\s]+/).map(toMin).filter(x => x != null))].sort((a, b) => a - b);
   const DEFAULT_CFG = {
     sauChiDinh: 8,      // BĐ sớm nhất = giờ chỉ định + N phút
     cachBN: 1,          // 2 dịch vụ của cùng 1 BN cách nhau ít nhất N phút
@@ -119,7 +123,8 @@
       // Sắc thuốc: người TRỰC sắc theo mẻ, mỗi mẻ 120 phút tối đa 16 BN; chia cả NGOÀI giờ hành chính;
       // gán luôn máy sắc thuốc (MXT.) khi xếp lịch - mỗi máy tối đa 16 BN/mẻ
       // lịch sử: các mẻ nối nhau 07:52 -> 09:53 -> 11:55 -> 13:56 (nghỉ 1-2 phút giữa 2 mẻ)
-      { re: 'sắc thuốc', dur: 120, nghi: 1, group: 'D', may: ['sac'], chung: true, me: 16, ngoaiGio: true, tu: '07:00', prio: 0 },
+      // meCoDinh: giờ BĐ các mẻ cố định; meCach: ca vào mẻ sớm nhất bắt đầu sau giờ y lệnh >= meCach phút (y lệnh 07:00-07:48 -> mẻ 07:52)
+      { re: 'sắc thuốc', dur: 120, nghi: 1, group: 'D', may: ['sac'], chung: true, me: 16, ngoaiGio: true, tu: '07:00', prio: 0, meCoDinh: ME_MAC_DINH, meCach: 4 },
       { re: 'điện xung', dur: 15, nghi: 1, group: 'B', may: ['dx', 'btl'], prio: 1 },
       { re: 'siêu âm', dur: 15, nghi: 1, group: 'B', may: ['btl'], prio: 1 },
       { re: 'vận động|kéo giãn|kéo nắn|parafin', dur: 15, nghi: 1, group: 'B', may: [], prio: 1 },
@@ -165,6 +170,11 @@
           cfg.sacMay = 1; mig = true;
         }
         cfg.tuGio = cfg.tuGio || {};
+        // sắc thuốc: chuyển sang mẻ cố định (1 lần cho cấu hình đã lưu)
+        if (!cfg.meCoDinhV) {
+          cfg.rules.forEach(r => { if (r.me && r.meCoDinh == null) { r.meCoDinh = ME_MAC_DINH; r.meCach = 4; } });
+          cfg.meCoDinhV = 1; mig = true;
+        }
         // học từ lịch sử tháng 11 (1 lần): hồng ngoại đi kèm châm, mẻ sắc nối tiếp, máy cố định từng người
         if (!cfg.hoc11) {
           cfg.rules.forEach(r => {
@@ -408,6 +418,26 @@
       const cap = may ? may.cap : r.me;
       // chỗ trống trên máy trong [s, s+dur) (ca sắc đã chốt trước đó cũng chiếm máy)
       const roomAt = s => Math.min(r.me, cap - (may ? (busy.m.get(may.code) || []).filter(([a, b]) => s < b && a < s + r.dur).length : 0));
+      // ---- MẺ CỐ ĐỊNH: giờ các mẻ cài sẵn (VD 07:52, 09:53...). Ca vào mẻ sớm nhất bắt đầu sau giờ y lệnh >= r.meCach phút,
+      // mỗi mẻ tối đa r.me ca (tính cả ca đã chốt), đầy thì sang mẻ sau. Đủ hay chưa đủ ca, mẻ vẫn chạy đúng khung giờ.
+      const slots = meSlots(r);
+      if (slots.length) {
+        const cach = Math.max(1, +r.meCach || 4);
+        const used = new Map();
+        for (const s of slots) used.set(s, day.done.filter(d => d.bd != null && Math.floor(d.bd) === s && ruleOf(d.ten) === r).length);
+        for (const x of pend) {
+          const cd = Math.floor((x.j.cd ?? -1e9) + 1e-9);
+          const s = slots.find(s => s >= cd + cach && used.get(s) < r.me && (!may || roomAt(s) > 0) && !busy.hitMark(x.j.bn.MABENHNHAN, s, s + r.dur));
+          if (s == null) {
+            x.err = slots.some(s => s >= cd + cach) ? `Các mẻ sau giờ y lệnh ${hm(cd)} đã đủ ${r.me} ca` : `Y lệnh ${hm(cd)} sau mẻ cuối (${hm(slots[slots.length - 1])}) - thêm mẻ ở ⚙ Cấu hình`;
+            continue;
+          }
+          used.set(s, used.get(s) + 1);
+          Object.assign(x, { p: pid, may: may ? may.id : '0', bd: s, kt: s + r.dur, warn: may || !(r.may || []).length ? '' : `Không có máy loại ${r.may.join('/')} -> để trống` });
+          busy.addJob({ bn: x.j.bn, p: pid, may: x.may, bd: s, kt: s + r.dur }, r, mays);
+        }
+        continue;
+      }
       // Giả lập: các mẻ nối tiếp từ giờ s trong 1 buổi (đến end); mẻ nào cũng lấy các thang đã sẵn sàng
       const simulate = (s, end, rest) => {
         const left = rest.slice(), plan = [];
@@ -1107,6 +1137,11 @@
           <td><input type="number" data-r="${i}" data-f="dur" value="${r.dur}"></td><td><input type="number" data-r="${i}" data-f="nghi" value="${r.nghi}"></td>
           <td><select data-r="${i}" data-f="group">${cfg.groups.map(g => `<option value="${g.id}"${g.id === r.group ? ' selected' : ''}>${esc(g.ten)}</option>`).join('')}</select></td>
           <td><input data-r="${i}" data-f="tu" value="${esc(r.tu || '')}" placeholder="${esc(cfg.sang[0])}"></td></tr>`).join('')}</table>
+        ${cfg.rules.map((r, i) => r.me ? `<div class="cf-me"><b>🫕 Mẻ ${esc(r.re)} cố định</b> (tối đa ${r.me} ca/mẻ, tính cả ca đã chốt):
+          giờ bắt đầu các mẻ <input class="cf-meslots" data-r="${i}" data-f="meCoDinh" value="${esc(r.meCoDinh || '')}" placeholder="để trống = tự xếp theo giờ chỉ định" style="width:220px"
+            title="Cách nhau dấu phẩy. VD: 07:52, 09:53, 11:54, 13:55. Đủ hay chưa đủ ${r.me} ca, mẻ vẫn chạy đúng giờ này">
+          · vào mẻ bắt đầu sau giờ y lệnh ít nhất <input type="number" data-r="${i}" data-f="meCach" min="1" max="60" value="${esc(r.meCach || 4)}"> phút
+          <div style="color:#555">${meSlots(r).length ? meSlots(r).map((s, k, a) => `Mẻ ${k + 1}: ${hm(s)}-${hm(s + r.dur)} nhận y lệnh ${k ? `${hm(a[k - 1] - (+r.meCach || 4) + 1)}` : 'đến'} ${k ? '-' : ''} ${hm(s - (+r.meCach || 4))}`).join(' · ') : 'Đang tự xếp mẻ theo giờ chỉ định'}</div></div>` : '').join('')}
         <div class="cf-mau"><b>📝 Trình tự thủ thuật:</b>
           <label title="Khi chốt: ô 'Trình tự thủ thuật phẫu thuật' đang trống thì điền nguyên mẫu của dịch vụ đó"><input type="checkbox" class="cf-dientt"${cfg.dienTrinhTu !== false ? ' checked' : ''}> Tự điền khi chốt</label>
           · học từ <input type="date" class="cf-mtu" value="2026-11-01"> đến <input type="date" class="cf-mden" value="${(() => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })()}">
@@ -1138,7 +1173,9 @@
         renderCfg();
       } else if (t.dataset.r != null) {
         const r = cfg.rules[+t.dataset.r]; const f = t.dataset.f;
-        r[f] = f === 'dur' || f === 'nghi' ? Math.max(0, +t.value || 0) : f === 'tu' ? (toMin(t.value) == null ? undefined : t.value.trim()) : t.value;
+        if (f === 'meCoDinh') { r.meCoDinh = meSlots({ meCoDinh: t.value }).map(hm).join(', '); renderCfg(); }
+        else if (f === 'meCach') { r.meCach = Math.min(60, Math.max(1, +t.value || 4)); renderCfg(); }
+        else r[f] = f === 'dur' || f === 'nghi' ? Math.max(0, +t.value || 0) : f === 'tu' ? (toMin(t.value) == null ? undefined : t.value.trim()) : t.value;
       } else if (t.classList.contains('cf-jtxt')) {
         try { const c = JSON.parse(t.value); if (!c.groups || !c.rules) throw new Error('thiếu groups/rules'); cfg = Object.assign(JSON.parse(JSON.stringify(DEFAULT_CFG)), c); renderCfg(); status('Đã áp dụng cấu hình JSON'); }
         catch (err) { status('JSON lỗi: ' + err.message); return; }
@@ -1326,6 +1363,16 @@
         Object.assign(x, { p: r.p, may: r.may !== '0' ? r.may : x.may, bd: r.bd, kt: r.kt, err: r.err, warn });
       }
       renderList(); disarm();
+      // Số ca từng mẻ sắc cố định (đã chốt + vừa xếp)
+      for (const rr of cfg.rules.filter(r => r.me && meSlots(r).length)) {
+        const all = [...day.done.filter(d => ruleOf(d.ten) === rr), ...plan.filter(x => x.ck && x.bd != null && ruleOf(x.j.ten) === rr)];
+        if (!all.length) continue;
+        log(`🫕 Mẻ ${rr.re} ngày ${day.dmy}: ` + meSlots(rr).map(s => {
+          const c = day.done.filter(d => ruleOf(d.ten) === rr && d.bd != null && Math.floor(d.bd) === s).length;
+          const n = plan.filter(x => x.ck && x.bd === s && ruleOf(x.j.ten) === rr).length;
+          return `${hm(s)}-${hm(s + rr.dur)}: ${c + n}/${rr.me}${n ? ` (xếp mới ${n})` : ''}`;
+        }).join(' · '));
+      }
       const bad = res.filter(r => r.err).length;
       status(`Đã xếp ${res.length - bad}/${res.length} dịch vụ${bad ? ` · ${bad} không xếp được (dòng đỏ)` : ''}. Xem lại, sửa nếu cần rồi bấm "Chốt".`);
       notify(bad ? `Xếp lịch: ${res.length - bad}/${res.length} dịch vụ, ${bad} không xếp được (dòng đỏ)` : `Xếp lịch thành công ${res.length} dịch vụ`, !bad);
@@ -1597,6 +1644,8 @@
     #bhyt-ttpt-panel .ct-tb select { font: 12px Arial; max-width: 130px; }
     #bhyt-ttpt-panel .ct-bd { width: 42px; font: 12px Arial; }
     #bhyt-ttpt-panel .cf-mau { margin: 4px 0; }
+    #bhyt-ttpt-panel .cf-me { margin: 4px 0; padding: 3px 4px; background: #fff8e1; border: 1px solid #ffe082; }
+    #bhyt-ttpt-panel .cf-me input[type=number] { width: 44px; }
     #bhyt-ttpt-panel .cf-mau input[type=date] { font: 12px Arial; }
     #bhyt-ttpt-panel .cf-mlist { max-height: 30vh; overflow: auto; border: 1px solid #cfe3e0; padding: 4px; background: #fff; }
     #bhyt-ttpt-panel .cf-mhtml { border-left: 3px solid #80cbc4; margin: 2px 0 6px 6px; padding: 2px 6px; font-size: 12px; }
