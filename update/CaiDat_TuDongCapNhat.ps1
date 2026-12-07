@@ -38,7 +38,11 @@ try {
     Set-Content -Path $vbs -Encoding ASCII -Value ('CreateObject("WScript.Shell").Run "' + $cmd + '", 0, False')
 
     # Tac vu hen gio cua nguoi dung hien tai (khong can quyen Quan tri)
-    $tr = 'wscript.exe "' + $vbs + '"'
+    # Duong dan co DAU CACH (VD ten user Windows "Nguyen Van TE"): Windows PowerShell 5.1 KHONG tu thoat dau " ben trong
+    # tham so khi goi schtasks.exe -> schtasks tach duong dan o dau cach, bao "Invalid argument/option - 'TE'".
+    # -> viet \" (PowerShell 7.3+ tu thoat nen giu nguyen ")
+    $q = if ($PSVersionTable.PSVersion -ge [version]'7.3') { '"' } else { '\"' }
+    $tr = 'wscript.exe ' + $q + $vbs + $q
     # (PowerShell 5.1: loi tren stderr cua lenh ngoai bi coi la loi dung chuong trinh -> tam cho phep 'Continue')
     $ErrorActionPreference = 'Continue'
     $out = & schtasks.exe /Create /F /SC MINUTE /MO $Minutes /TN $TaskName /TR $tr 2>&1
