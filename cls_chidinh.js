@@ -520,11 +520,15 @@
     if (next == null) { next = suggestTime(stt, used); if (next != null) log(`Giờ chỉ định gợi ý: ${fmtMin(next)} (giờ lập tờ điều trị ${tdtTime(stt)} + 5 phút)`); }
     else if (used.has(next)) log(`⚠ ${fmtMin(next)} đã có phiếu ${used.get(next)} -> lùi sang phút trống kế tiếp`);
     if (next == null) { const d = new Date(); next = d.getHours() * 60 + d.getMinutes(); }
+    // giờ chung: mọi phiếu mới của lần chỉ định này dùng 1 giờ (phút trống đầu tiên); cách 1 phút: mỗi phiếu sau +1 phút
+    let chungM = null;
     opt.alloc = () => {
+      if (opt.gioMode === 'chung' && chungM != null) return fmtMin(chungM);
       const m = freeFrom(next, used);
       if (m == null) throw new Error('Hết phút trống trong ngày để chỉ định');
       used.set(m, 'phiếu vừa tạo');
       next = Math.min(m + 1, 1439);
+      if (opt.gioMode === 'chung') chungM = m;
       return fmtMin(m);
     };
     // tiến độ: mở hộp CLS (1) + từng dịch vụ + Lưu phiếu điều trị (1)
@@ -684,7 +688,9 @@
         <span class="cl-hint">(chung: mỗi phòng/loại 1 phiếu - HIS bắt buộc tách XN / Siêu âm / X quang / TT / PT...; tick "riêng" ở từng DV để tách)</span><br>
         <label class="cl-gopl"><input type="checkbox" class="cl-gop"> Thêm vào phiếu CLS đã có của phiếu điều trị (cùng phòng/loại, chưa có kết quả) thay vì tạo phiếu mới</label><br>
         Giờ chỉ định: <input type="time" class="cl-gio" step="60"> <button type="button" class="cl-sug" title="Gợi ý: giờ lập tờ điều trị + 5 phút, tránh phút đã có phiếu CLS">Gợi ý</button>
-        <span class="cl-hint">phiếu mới sau +1 phút; tự né phút đã có CLS của BN này và phút bác sĩ đang đăng nhập đã chỉ định cho BN khác ở mọi khoa; thêm vào phiếu cũ giữ giờ cũ</span><br>
+        <select class="cl-giomode" title="Giờ chỉ định của các phiếu CLS mới tạo trong 1 lần bấm Chỉ định">
+          <option value="cach">Mỗi phiếu cách nhau 1 phút</option><option value="chung">Các phiếu chung 1 giờ</option></select>
+        <span class="cl-hint">tự né phút đã có CLS của BN này và phút bác sĩ đang đăng nhập đã chỉ định cho BN khác ở mọi khoa; thêm vào phiếu cũ giữ giờ cũ</span><br>
         <span class="cl-used"></span>
         Khi HIS hỏi (đã chỉ định trong ngày, còn thời hạn, vượt số lần...): <select class="cl-pol">
           <option value="wait">Dừng chờ tôi chọn trên HIS</option><option value="ok">Tự bấm Tiếp tục</option></select>
@@ -702,7 +708,7 @@
     setStatus = m => { $('.cl-status').textContent = m; };
     const mode = () => (panel.querySelector('input[name="cl-mode"]:checked') || {}).value || 'chung';
     const OPT_KEY = 'clsChiDinhOpt';
-    const saveOpt = () => { try { chrome.storage.local.set({ [OPT_KEY]: { mode: mode(), gop: $('.cl-gop').checked, pol: $('.cl-pol').value } }); } catch (_) {} };
+    const saveOpt = () => { try { chrome.storage.local.set({ [OPT_KEY]: { mode: mode(), gop: $('.cl-gop').checked, pol: $('.cl-pol').value, gioMode: $('.cl-giomode').value } }); } catch (_) {} };
     try {
       chrome.storage.local.get(OPT_KEY, v => {
         const o = v && v[OPT_KEY];
@@ -710,6 +716,7 @@
         const r = panel.querySelector(`input[name="cl-mode"][value="${o.mode}"]`); if (r) r.checked = true;
         $('.cl-gop').checked = !!o.gop;
         if (o.pol) $('.cl-pol').value = o.pol;
+        if (o.gioMode) $('.cl-giomode').value = o.gioMode;
         syncMode();
       });
     } catch (_) {}
@@ -907,6 +914,7 @@
     panel.querySelectorAll('input[name="cl-mode"]').forEach(r => r.addEventListener('change', () => { syncMode(); saveOpt(); }));
     $('.cl-gop').addEventListener('change', () => { saveOpt(); disarm(); });
     $('.cl-pol').addEventListener('change', saveOpt);
+    $('.cl-giomode').addEventListener('change', () => { saveOpt(); disarm(); });
     $('.cl-clear').addEventListener('click', e => { e.preventDefault(); picked.clear(); riengSet.clear(); renderSel(); renderRes(); });
     $('.cl-setsel').addEventListener('change', async () => {
       const n = $('.cl-setsel').value;
@@ -942,7 +950,7 @@
     $('.cl-go').addEventListener('click', async () => {
       if (running) return;
       const stt = $('.cl-pdt').value;
-      const opt = { mode: mode(), gop: mode() === 'chung' && $('.cl-gop').checked, policy: $('.cl-pol').value, gio: $('.cl-gio').value };
+      const opt = { mode: mode(), gop: mode() === 'chung' && $('.cl-gop').checked, policy: $('.cl-pol').value, gio: $('.cl-gio').value, gioMode: $('.cl-giomode').value };
       const items = [...picked.values()].map(x => ({ ...x, rieng: opt.mode === 'chung' && riengSet.has(x.k) }));
       if (!stt) { log('Chọn phiếu điều trị'); return; }
       if (!items.length) { log('Chưa chọn dịch vụ nào'); return; }
@@ -961,6 +969,7 @@
       running = true; stop = false;
       $('.cl-go').disabled = $('.cl-del').disabled = true; $('.cl-stop').disabled = false; $('.cl-log').innerHTML = '';
       log(`${c.name} - phiếu ${stt}: ${items.length} dịch vụ - ${opt.mode === 'rieng' ? 'mỗi DV 1 phiếu' : `chung phiếu${opt.gop ? ', thêm vào phiếu sẵn có' : ''}`}` +
+        ` - giờ: ${opt.gioMode === 'chung' ? 'các phiếu chung 1 giờ' : 'mỗi phiếu cách 1 phút'}` +
         ` - HIS hỏi: ${opt.policy === 'wait' ? 'chờ bạn chọn' : 'tự Tiếp tục'}`);
       try {
         opt.prog = prog;
