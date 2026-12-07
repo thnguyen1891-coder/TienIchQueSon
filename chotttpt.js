@@ -46,11 +46,24 @@
 
   // ---- API của HIS (cùng tên miền, dùng cookie đăng nhập) ----
   const ca = arr => encodeURIComponent(arr.map(x => (x == null ? '' : String(x)).replace('```', '').replace('&', '+')).join('```'));
+  // Máy chủ HIS / mạng chập chờn: yêu cầu có thể treo mãi -> giới hạn 20 giây, thử lại tối đa 2 lần
   async function getJson(u) {
-    const r = await fetch(u, { credentials: 'include' });
-    if (!r.ok) throw new Error(`HTTP ${r.status}: ${u.split('?')[0]}`);
-    const j = await r.json();
-    return Array.isArray(j) ? j : (j && j.rows) || [];
+    let err = null;
+    for (let lan = 1; lan <= 3; lan++) {
+      const ac = new AbortController();
+      const t = setTimeout(() => ac.abort(), 20000);
+      try {
+        const r = await fetch(u, { credentials: 'include', signal: ac.signal });
+        if (!r.ok) throw new Error(`HTTP ${r.status}: ${u.split('?')[0]}`);
+        const j = await r.json();
+        return Array.isArray(j) ? j : (j && j.rows) || [];
+      } catch (e) {
+        err = e.name === 'AbortError' ? new Error(`HIS không trả lời sau 20 giây: ${u.split('?')[0]}`) : e;
+        if (/^HTTP 4/.test(err.message)) break;
+        if (lan < 3) await sleep(1500);
+      } finally { clearTimeout(t); }
+    }
+    throw err;
   }
   const inline = () => Array.from(document.scripts).filter(s => !s.src).map(s => s.textContent).join('\n');
   let PHONG = '';
@@ -1089,7 +1102,17 @@
     const disarm = () => { if (!armed) return; armed = 0; $('.ct-go').textContent = 'Chốt'; $('.ct-go').classList.remove('armed'); status(''); };
     const huyPick = new Set(); // SO_PHIEU các ca đã chốt đang tick để hủy
     let huyArmed = 0;
-    const busyUi = on => { ['.ct-go', '.ct-plan', '.ct-load', '.ct-check', '.ct-huy'].forEach(s => { $(s).disabled = on; }); $('.ct-stop').disabled = !on; };
+    const busyUi = on => {
+      ['.ct-go', '.ct-plan', '.ct-load', '.ct-check', '.ct-huy'].forEach(s => { $(s).disabled = on; }); $('.ct-stop').disabled = !on;
+      // đang chạy: chặn hộp thông báo của trình duyệt do HIS gọi (làm đứng trang) - xem chotttpt_main.js
+      window.postMessage({ __chotTtpt: 'guard', on: !!on }, '*');
+    };
+    // HIS gọi alert/confirm trong lúc chạy -> ghi log thay vì để trang đứng chờ bấm OK
+    window.addEventListener('message', e => {
+      const d = e.source === window && e.data && e.data.__chotTtptDlg;
+      if (!d) return;
+      log(`  ⚠ HIS hiện hộp ${d.k === 'confirm' ? 'xác nhận (đã chọn Hủy)' : 'thông báo'}: "${d.m}" - đã bỏ qua để không đứng trang`);
+    });
 
     // <option> nhân viên đang hoạt động; người cùng khoa với các nhóm đứng trước
     // khoa chính = khoa của đa số người trong các nhóm (Khoa YHCT-PHCN)

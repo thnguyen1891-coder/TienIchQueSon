@@ -50,6 +50,22 @@
     fn.__bhyt = true;
     window.isExists = fn;
   };
+  // Khi tiện ích ĐANG CHẠY (chốt / hủy / tải DS): hộp thông báo của trình duyệt (alert/confirm/prompt) do HIS gọi
+  // làm ĐỨNG cả trang cho tới khi có người bấm OK -> tạm thay bằng bản không chặn, gửi nội dung về tiện ích để ghi log.
+  // confirm trả về false (= Hủy) cho an toàn: không tự đồng ý thao tác nào ngoài ý muốn.
+  const goc = { alert: window.alert, confirm: window.confirm, prompt: window.prompt };
+  const bao = (k, m) => { try { window.postMessage({ __chotTtptDlg: { k, m: String(m == null ? '' : m).slice(0, 300) } }, '*'); } catch (_) {} };
+  const guard = on => {
+    if (on) {
+      window.alert = m => { bao('alert', m); };
+      window.confirm = m => { bao('confirm', m); return false; };
+      window.prompt = m => { bao('prompt', m); return null; };
+    } else Object.assign(window, goc);
+  };
+  window.addEventListener('message', e => {
+    const d = e.data;
+    if (e.source === window && d && d.__chotTtpt === 'guard') guard(!!d.on);
+  });
   patchIsExists();
   window.addEventListener('load', patchIsExists);
   setInterval(patchIsExists, 20000);
