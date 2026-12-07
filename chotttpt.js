@@ -888,8 +888,6 @@
   // Cột "Kết quả" của dịch vụ (lưới Yêu cầu dịch vụ) = "Đã thực hiện" - giống người dùng gõ vào ô rồi Enter:
   // HIS gửi ttpt_update_ketqua_chitiet (afterSaveCell). Ô đã có chữ thì giữ nguyên.
   const KQ_TEXT = 'Đã thực hiện';
-  // giống hàm convertArray của trang HIS (chỉ đổi dấu cách ĐẦU TIÊN mỗi phần tử thành "+", rồi encodeURIComponent)
-  const convArr = arr => encodeURIComponent(arr.map(x => (x == null ? '' : String(x)).replace('```', '').replace(' ', '+')).join('```'));
   async function ghiDaThucHien(j, log) {
     const r = j.bn;
     const find = async () => {
@@ -900,8 +898,11 @@
       return null;
     };
     const d0 = await find();
-    if (d0 && String(d0.KET_QUA || '').trim()) return; // đã có (VD "Đã thực hiện" hoặc người dùng tự ghi)
-    const body = new URLSearchParams({ url: convArr([r.SO_PHIEU, j.madv, KQ_TEXT, DVTT, r.NOITRU, r.MA_KHAM_BENH, r.STT_BENHAN, r.STT_DOTDIEUTRI, r.STT_DIEUTRI, '0']) });
+    const cu = String((d0 && d0.KET_QUA) || '').trim();
+    // đã có (VD "Đã thực hiện" hoặc người dùng tự ghi) -> giữ; riêng "Đã+thực hiện" (lỗi mã hóa bản 2.4.51) thì ghi lại
+    if (cu && cu.replace(/\+/g, ' ') !== KQ_TEXT) return;
+    if (cu === KQ_TEXT) return;
+    const body = new URLSearchParams({ url: ca([r.SO_PHIEU, j.madv, KQ_TEXT, DVTT, r.NOITRU, r.MA_KHAM_BENH, r.STT_BENHAN, r.STT_DOTDIEUTRI, r.STT_DIEUTRI, '0']) });
     const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 20000);
     try {
       const res = await fetch('ttpt_update_ketqua_chitiet', { method: 'POST', credentials: 'include', body, signal: ac.signal });
