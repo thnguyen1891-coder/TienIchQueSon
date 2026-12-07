@@ -825,6 +825,18 @@
       box.scrollTop = 1e9;
     };
     const status = m => { $('.ct-status').textContent = m; };
+    // Thông báo khi xong 1 thao tác: hộp nổi giữa màn hình (xanh = thành công, cam = có lỗi), bấm để đóng / tự ẩn
+    const notify = (msg, ok = true) => {
+      document.getElementById('bhyt-ttpt-toast')?.remove();
+      const t = document.createElement('div');
+      t.id = 'bhyt-ttpt-toast';
+      t.className = ok ? 'ok' : 'warn';
+      t.textContent = (ok ? '✅ ' : '⚠ ') + msg;
+      t.title = 'Bấm để đóng';
+      t.addEventListener('click', () => t.remove());
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), ok ? 5000 : 10000);
+    };
     let armed = 0;
     const disarm = () => { if (!armed) return; armed = 0; $('.ct-go').textContent = 'Chốt'; $('.ct-go').classList.remove('armed'); status(''); };
     const huyPick = new Set(); // SO_PHIEU các ca đã chốt đang tick để hủy
@@ -961,6 +973,7 @@
           const r = await learnMau(tu, den, log, (a, b, n) => status(`Đang đọc ngày ${a}/${b} - ${n} ca đã chốt...`));
           const noTxt = Object.values(r.by).filter(o => !Object.keys(o.txt).length).map(o => o.ten);
           log(`✅ Đọc ${r.n} ca đã chốt: có mẫu cho ${r.k} dịch vụ.${noTxt.length ? ` Dịch vụ chưa từng ghi trình tự: ${noTxt.join(', ')}.` : ''}`);
+          notify(`Học mẫu thành công: ${r.k} dịch vụ`);
           status(''); renderCfg();
         } catch (err) { log('❌ ' + err.message); } finally { running = false; busyUi(false); t.disabled = false; }
       } else if (t.classList.contains('cf-json')) { const a = $('.cf-jtxt'); a.style.display = a.style.display === 'none' ? 'block' : 'none'; a.value = JSON.stringify(cfg, null, 1); }
@@ -970,7 +983,7 @@
       } else if (t.classList.contains('cf-learn')) {
         if (running) return;
         running = true; stop = false; busyUi(true); t.disabled = true;
-        try { log('📚 Học từ các ca đã chốt...'); const n = await learn(null, log); log(`✅ Đã học từ ${n} ngày. Kiểm tra lại nhóm người làm bên dưới.`); renderCfg(); renderStaff(); }
+        try { log('📚 Học từ các ca đã chốt...'); const n = await learn(null, log); log(`✅ Đã học từ ${n} ngày. Kiểm tra lại nhóm người làm bên dưới.`); notify(`Học từ lịch sử thành công (${n} ngày)`); renderCfg(); renderStaff(); }
         catch (err) { log('❌ ' + err.message); } finally { running = false; busyUi(false); t.disabled = false; }
       }
     });
@@ -1064,7 +1077,7 @@
       showIssues(); count(); disarm();
     });
 
-    const load = async () => {
+    const load = async ev => { // ev: bấm nút Tải DS (gọi nội bộ sau Hủy / Kiểm tra thì không thông báo)
       if (running) return;
       running = true; stop = false; busyUi(true); disarm();
       $('.ct-log').innerHTML = '';
@@ -1090,6 +1103,7 @@
         const cur = $('.ct-khoa').value || khoaSaved || ([...kh].find(k => /y học cổ truyền/i.test(k)) || '');
         $('.ct-khoa').innerHTML = '<option value="">(tất cả)</option>' + [...kh].sort().map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(k)}</option>`).join('');
         log(`Ngày ${day.dmy}: ${day.items.length} dịch vụ chưa chốt, ${day.done.length} đã chốt (cả viện).`);
+        if (ev instanceof Event) notify(`Tải DS ngày ${day.dmy} xong: ${day.items.length} chưa chốt, ${day.done.length} đã chốt`);
         if (isWeekend(iso)) log('⚠ Thứ 7/Chủ nhật: theo lịch sử, khoa chỉ sắc thuốc, không làm thủ thuật - các thủ thuật xếp hôm nay sẽ có cảnh báo.');
         renderStaff();
         renderList(); status('');
@@ -1120,6 +1134,7 @@
       renderList(); disarm();
       const bad = res.filter(r => r.err).length;
       status(`Đã xếp ${res.length - bad}/${res.length} dịch vụ${bad ? ` · ${bad} không xếp được (dòng đỏ)` : ''}. Xem lại, sửa nếu cần rồi bấm "Chốt".`);
+      notify(bad ? `Xếp lịch: ${res.length - bad}/${res.length} dịch vụ, ${bad} không xếp được (dòng đỏ)` : `Xếp lịch thành công ${res.length} dịch vụ`, !bad);
     });
 
     // ---- Báo cáo máy: thời gian đã dùng / còn trống trong giờ hành chính (ca đã chốt + lịch đang xếp) ----
@@ -1209,6 +1224,7 @@
           } catch (e) { sum.err++; lg('  ❌ ' + e.message); await closePopup().catch(() => {}); }
         }
         lg(`—— Hủy: ✅ ${sum.ok} | ❌ ${sum.err}`);
+        notify(sum.err ? `Hủy xong: ${sum.ok} thành công, ${sum.err} lỗi - xem nhật ký` : `Hủy thành công ${sum.ok} phiếu`, !sum.err && !stop);
       } finally { running = false; busyUi(false); status(''); }
       await ensureList(day.dmy, false).catch(() => {});
       await load();
@@ -1309,6 +1325,7 @@
           }
         }
         log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
+        notify(sum.err ? `Chốt xong: ${sum.ok} thành công, ${sum.err} lỗi - xem nhật ký` : `Chốt thành công ${sum.ok} dịch vụ`, !sum.err && !stop);
         plan = plan.filter(x => !x.doneNow);
         renderList();
       } finally { running = false; busyUi(false); status(''); }
@@ -1383,6 +1400,10 @@
     #bhyt-ttpt-panel .ct-go { background: #00695c; color: #fff; border-color: #004d40; }
     #bhyt-ttpt-panel .ct-go.armed { background: #e65100; border-color: #bf360c; }
     #bhyt-ttpt-panel .ct-huy { color: #b71c1c; }
+    #bhyt-ttpt-toast { position: fixed; top: 22%; left: 50%; transform: translateX(-50%); z-index: 2147483647; padding: 14px 22px; border-radius: 8px;
+      font: bold 15px Arial; color: #fff; box-shadow: 0 6px 24px rgba(0,0,0,.35); cursor: pointer; max-width: 70vw; text-align: center; }
+    #bhyt-ttpt-toast.ok { background: #2e7d32; }
+    #bhyt-ttpt-toast.warn { background: #e65100; }
     #bhyt-ttpt-panel .ct-huy.armed { background: #c62828; border-color: #b71c1c; color: #fff; }
     #bhyt-ttpt-panel .ct-stop { background: #c62828; color: #fff; border-color: #8e0000; }
     #bhyt-ttpt-panel .ct-check { margin-left: auto; }
