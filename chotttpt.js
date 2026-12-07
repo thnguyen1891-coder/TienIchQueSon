@@ -758,6 +758,7 @@
     if (($id('bacsipttt')?.value || '') !== tenTtv || ($id('ma_bacsipttt')?.value || '') !== x.p) {
       setVal('ma_bacsipttt', x.p); setVal('bacsipttt', tenTtv); await sleep(200);
     }
+    await datLaiGio(x, dmy);
     $id('luu_tt').click();
     const msgs = await collectPopups(/cập nhật thành công/i, 10000);
     await sleep(300);
@@ -777,7 +778,7 @@
       }
     }
     for (let lan = 1; ; lan++) {
-      const sai = await kiemTraKq(x, want);
+      const sai = await kiemTraKq(x, want, dmy);
       if (!sai.length) { log(lan === 1 ? '  ✔ Kiểm tra lại: đúng giờ, người làm, máy' + (want.mau ? ', trình tự' : '') : `  ✔ Đã sửa xong (lần ${lan - 1}), kiểm tra lại đúng`); break; }
       if (lan > 2) { log(`  ⚠ Sửa 2 lần vẫn sai: ${sai.join('; ')} - kiểm tra tay`); break; }
       log(`  🔧 Kiểm tra lại thấy sai: ${sai.join('; ')} -> sửa lần ${lan}`);
@@ -786,12 +787,23 @@
     return msgs.filter(t => !/cập nhật thành công/i.test(t));
   }
 
+  // HIS mở hộp kết quả chậm (máy bận) có thể đặt lại ngày/giờ BĐ = giờ hiện tại SAU khi đã điền
+  // -> ngay trước khi Lưu: ô ngày/giờ khác lịch thì điền lại
+  async function datLaiGio(x, dmy) {
+    const want = { ngaypttt: dmy, giopttt: `${hm(x.bd)}:00`, thoigiankt: dmy, giokt: `${hm(x.kt)}:00` };
+    let doi = false;
+    for (const [id, v] of Object.entries(want)) if (($id(id)?.value || '') !== v) { setVal(id, v); doi = true; }
+    if (doi) await sleep(300);
+  }
+
   // Đọc kết quả đã lưu trên HIS, trả danh sách chỗ sai so với lịch
-  async function kiemTraKq(x, want) {
+  async function kiemTraKq(x, want, dmy) {
     const j = x.j;
     const kq = await ketQua(j.bn, j.madv).catch(() => null);
     if (!kq) return ['không đọc được kết quả'];
     const sai = [];
+    if (dmy && (kq.NGAYPTTT_1 !== dmy || kq.NGAYPTTT_KT1 !== dmy))
+      sai.push(`ngày ${kq.NGAYPTTT_1 || '?'} - ${kq.NGAYPTTT_KT1 || '?'} (đúng: ${dmy})`);
     if (!kq.GIOPTTT_1 || kq.GIOPTTT_1.slice(0, 5) !== hm(x.bd) || !kq.GIOPTTT_KT1 || kq.GIOPTTT_KT1.slice(0, 5) !== hm(x.kt))
       sai.push(`giờ ${kq.GIOPTTT_1 || '?'}-${kq.GIOPTTT_KT1 || '?'} (đúng: ${hm(x.bd)}-${hm(x.kt)})`);
     const tenLuu = String(kq.BACSI_PTTT || '').split(':')[0].trim();
@@ -877,6 +889,7 @@
     }
     setVal('ma_bacsipttt', x.p); setVal('bacsipttt', want.tenTtv);
     await sleep(300);
+    await datLaiGio(x, dmy);
     $id('luu_tt').click();
     const msgs = await collectPopups(/cập nhật thành công/i, 10000);
     await sleep(300);
@@ -954,8 +967,11 @@
     const u = userDn();
     if (!u || !day) return [];
     const bo = s => s.replace(/^[^.]*\.\s*/, '').trim();
-    return day.done.filter(d => d.p && d.kq && d.p !== u.ma && staffOf(d.p) && tenLuu(d.kq) !== staffName(d.p) && bo(tenLuu(d.kq)) === bo(u.ten));
+    return day.done.filter(d => d.p && d.kq && d.p !== u.ma && staffOf(d.p) && tenLuu(d.kq) !== staffName(d.p) && bo(tenLuu(d.kq)) === bo(u.ten) && !gioSai(d));
   }
+  // Ca đã chốt mà ngày/giờ BĐ-KT lưu trên HIS nằm ngoài ngày đang xem (VD HIS tự đặt giờ BĐ = lúc bấm Lưu)
+  const gioSai = d => d.bd == null || d.kt == null || d.bd < 0 || d.kt > 1440 || d.bd >= d.kt;
+  const gioTxt = d => d.kq ? `${d.kq.NGAYPTTT_1 || '?'} ${d.kq.GIOPTTT_1 || '?'} → ${d.kq.NGAYPTTT_KT1 || '?'} ${d.kq.GIOPTTT_KT1 || '?'}` : '?';
   async function suaTenDaChot(day, list, log, onEach) {
     let ok = 0;
     for (const [k, d] of list.entries()) {
@@ -963,6 +979,7 @@
       onEach && onEach(k);
       const tenTtv = staffName(d.p);
       log(`🔧 ${d.bn.TENBENHNHAN} · ${d.ten}: tên thủ thuật viên đang là "${tenLuu(d.kq)}" -> lưu lại "${tenTtv}"`);
+      if (gioSai(d)) { log(`  ⚠ Giờ đã lưu sai (${gioTxt(d)}) - không lưu lại tên; bấm "Hủy đã chốt" ca này rồi chốt lại`); continue; }
       const x = { j: d, p: d.p, may: d.may, bd: d.bd, kt: d.kt };
       let k2 = null;
       for (let lan = 1; lan <= 2; lan++) {
@@ -1415,6 +1432,8 @@
         log(`Ngày ${day.dmy}: ${day.items.length} dịch vụ chưa chốt, ${day.done.length} đã chốt (cả viện).`);
         const st = saiTenList(day);
         if (st.length) log(`⚠ ${st.length} ca đã chốt bị HIS ghi tên thủ thuật viên = user đăng nhập (${st.map(d => `${d.bn.TENBENHNHAN} · ${d.ten}`).join('; ')}) - bấm "Chốt" để lưu lại tên đúng.`);
+        const gs = day.done.filter(gioSai);
+        if (gs.length) log(`⚠ ${gs.length} ca đã chốt có ngày/giờ lưu sai, không thuộc ngày ${day.dmy}: ${gs.map(d => `${d.bn.TENBENHNHAN} · ${d.ten} (${gioTxt(d)})`).join('; ')} - bấm "Hủy đã chốt" các ca này rồi chốt lại.`);
         if (ev instanceof Event) notify(`Tải DS ngày ${day.dmy} xong: ${day.items.length} chưa chốt, ${day.done.length} đã chốt`);
         if (isWeekend(iso)) log('⚠ Thứ 7/Chủ nhật: theo lịch sử, khoa chỉ sắc thuốc, không làm thủ thuật - các thủ thuật xếp hôm nay sẽ có cảnh báo.');
         renderStaff();
