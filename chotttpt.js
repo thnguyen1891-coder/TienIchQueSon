@@ -674,19 +674,31 @@
     setVal('ngaypttt', dmy); setVal('giopttt', `${hm(x.bd)}:00`);
     setVal('thoigiankt', dmy); setVal('giokt', `${hm(x.kt)}:00`);
     setVal('ma_bacsipttt', x.p); setVal('bacsipttt', staffName(x.p));
-    // Trình tự thủ thuật: ô đang trống + có mẫu của dịch vụ -> điền nguyên mẫu (không ghi đè nội dung đã có)
+    // Trình tự thủ thuật: dịch vụ CHƯA lưu trình tự trên HIS + có mẫu -> điền nguyên mẫu.
+    // Không dựa vào ô soạn thảo lúc mở hộp: HIS có thể còn để nội dung của dịch vụ vừa chốt trước / nạp chậm rồi ghi đè.
     let filled = false;
     const mau = cfg.dienTrinhTu !== false && mauCache[j.madv];
+    const okMau = h => plainLen(h) >= Math.max(1, Math.floor(plainLen(mau.html) * 0.8));
     if (mau && mau.html) {
       try {
-        const cur = await mainCall('getTrinhTu');
-        if (!plainLen(cur.html)) {
-          const r = await mainCall('setTrinhTu', { html: mau.html });
-          if (r.ok) filled = true; else log(`  ⚠ Không điền được trình tự: ${r.err || '?'}`);
+        const kq0 = await ketQua(j.bn, j.madv).catch(() => null);
+        if (kq0 && plainLen(kq0.TRINHTU_TT_PT)) log('  ℹ Dịch vụ đã có trình tự trên HIS - giữ nguyên');
+        else {
+          for (let k = 0; k < 3 && !filled; k++) {
+            const r = await mainCall('setTrinhTu', { html: mau.html });
+            if (!r.ok) { log(`  ⚠ Không điền được trình tự: ${r.err || '?'}`); break; }
+            await sleep(700);
+            filled = okMau((await mainCall('getTrinhTu')).html);
+          }
+          if (!filled) log('  ⚠ Điền trình tự nhưng ô soạn thảo không giữ nội dung - kiểm tra tay');
         }
       } catch (e) { log(`  ⚠ Không điền được trình tự: ${e.message}`); }
-    }
+    } else if (cfg.dienTrinhTu !== false) log('  ℹ Chưa có mẫu trình tự cho dịch vụ này (Cấu hình -> Học mẫu)');
     await sleep(200);
+    // ngay trước khi Lưu: HIS nạp chậm có thể đã xóa ô -> điền lại
+    if (filled) {
+      try { if (!okMau((await mainCall('getTrinhTu')).html)) { await mainCall('setTrinhTu', { html: mau.html }); await sleep(500); } } catch (_) {}
+    }
     $id('luu_tt').click();
     const msgs = await collectPopups(/cập nhật thành công/i, 10000);
     await sleep(300);
