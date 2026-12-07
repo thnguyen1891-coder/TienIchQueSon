@@ -232,7 +232,7 @@
           const key = `${r.SO_PHIEU}|${d.MA_DV}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          const base = { bn: r, madv: String(d.MA_DV), ten: d.TEN_DV || d.TEN_DV_HT || '', cd: relMin(d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH, dmy), cdTxt: d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH || '', mayHis: String(d.STT_MAMAY || 0) };
+          const base = { bn: r, madv: String(d.MA_DV), ten: d.TEN_DV || d.TEN_DV_HT || '', cd: relMin(d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH, dmy), cdTxt: d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH || '', mayHis: String(d.STT_MAMAY || 0), kqDv: String(d.KET_QUA || '').trim() };
           // Đã chốt = đã lưu giờ KT (cột KET_QUA của dịch vụ không phải lúc nào cũng có chữ "đã thực hiện")
           let kq = null;
           if (da || String(d.KET_QUA || '').trim()) { try { kq = await ketQua(r, d.MA_DV); } catch (_) {} }
@@ -1619,6 +1619,15 @@
       if (running || !day) { if (!day) status('Bấm "Tải DS" trước.'); return; }
       const list = plan.filter(x => x.ck);
       const saiTen = saiTenList(day);
+      // bản 2.4.51 ghi nhầm "Đã+thực hiện" vào cột Kết quả -> sửa lại
+      const kqLoi = day.done.filter(j => j.kqDv && j.kqDv !== KQ_TEXT && j.kqDv.replace(/\+/g, ' ') === KQ_TEXT);
+      if (!list.length && !saiTen.length && kqLoi.length) {
+        running = true; busyUi(true); $('.ct-log').innerHTML = '';
+        try {
+          for (const j of kqLoi) { log(`${j.bn.TENBENHNHAN} · ${j.ten}: sửa cột Kết quả "${j.kqDv}"`); await ghiDaThucHien(j, log).catch(e => log('  ⚠ ' + e.message)); j.kqDv = KQ_TEXT; }
+        } finally { running = false; busyUi(false); }
+        return;
+      }
       if (!list.length && !saiTen.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
       if (list.some(x => x.bd == null)) { status('Có dịch vụ chưa xếp giờ - bấm "Xếp lịch" trước.'); return; }
       const iss = showIssues();
@@ -1663,6 +1672,11 @@
           stN = saiTen.length;
           stOk = await suaTenDaChot(day, saiTen, log, k => prog(list.length + k, list.length + stN, 'Chốt - sửa tên'));
           log(`—— Sửa tên ca đã chốt: ✔ ${stOk}/${stN}`);
+        }
+        for (const j of kqLoi) {
+          if (stop) break;
+          log(`${j.bn.TENBENHNHAN} · ${j.ten}: sửa cột Kết quả "${j.kqDv}"`);
+          await ghiDaThucHien(j, log).catch(e => log('  ⚠ ' + e.message)); j.kqDv = KQ_TEXT;
         }
         progEnd(stop ? 'Đã dừng' : 'Chốt xong');
         if (list.length) log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
