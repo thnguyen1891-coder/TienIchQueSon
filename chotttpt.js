@@ -1316,10 +1316,16 @@
           lg(`${i + 1}. ${js[0].bn.TENBENHNHAN} · ${js.map(j => j.ten).join(', ')}`);
           try {
             await huyPhieu(sp, day.dmy);
-            // đọc lại: dịch vụ không còn giờ KT = đã hủy
-            const left = [];
-            for (const j of js) { const kq = await ketQua(j.bn, j.madv).catch(() => null); if (kq && kq.NGAYPTTT_KT1 && kq.GIOPTTT_KT1) left.push(j.ten); }
-            if (left.length) throw new Error(`HIS chưa hủy: ${left.join(', ')}`);
+            // đọc lại: HIS hủy = đưa phiếu về DS "chưa thực hiện" + xóa cột kết quả của dịch vụ
+            // (giờ BĐ/KT cũ vẫn còn trong chi tiết kết quả nên không dùng để kiểm tra)
+            const [ds1, ds0] = await Promise.all([dsBenhNhan(day.iso, '1').catch(() => null), dsBenhNhan(day.iso, '0').catch(() => null)]);
+            if (!ds1 || !ds0) throw new Error('Không đọc lại được danh sách để kiểm tra');
+            if (ds1.some(r => r.SO_PHIEU === sp)) throw new Error('HIS chưa hủy: phiếu vẫn ở DS "đã thực hiện"');
+            const r0 = ds0.find(r => r.SO_PHIEU === sp);
+            if (!r0) throw new Error('Không thấy phiếu ở DS "chưa thực hiện" sau khi hủy - kiểm tra tay');
+            const svs = await dsDichVu(r0, 0).catch(() => []);
+            const left = js.filter(j => String((svs.find(s => String(s.MA_DV) === j.madv) || {}).KET_QUA || '').trim()).map(j => j.ten);
+            if (left.length) throw new Error(`HIS chưa hủy: ${left.join(', ')} vẫn còn kết quả`);
             lg('  ✅ Đã hủy kết quả'); sum.ok++; huyPick.delete(sp);
           } catch (e) { sum.err++; lg('  ❌ ' + e.message); await closePopup().catch(() => {}); }
         }
