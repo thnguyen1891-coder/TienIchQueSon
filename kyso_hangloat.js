@@ -23,6 +23,9 @@
       only: 'noitru', altTabs: ['Bảng kê', 'Hồ sơ bệnh án'] }, // không thấy ở tab "Khác" thì tìm tiếp các tab này
     // Bảng kê ký trên PDF (tab = tab chứa phiếu trong cửa sổ ký số)
     BANGKE: { kh: /BANG_KE_CHI_PHI/i, re: /^BẢNG KÊ NỘI TRÚ|^BẢNG KÊ/i, label: 'Bảng kê nội trú (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru' },
+    // Giấy ra viện nội trú (bản PDF, KHÔNG phải "XML ... GIẤY RA VIỆN CT03"): BS điều trị + Trưởng khoa ký ở khoa,
+    // còn lại ô "Đại diện đơn vị" = vai trò Giám đốc. HIS tự thêm sẵn khung "C2. Giám Đốc" nhưng đặt sai chỗ -> kéo về dưới chữ.
+    GRV: { kh: /^GIAYRAVIEN_NOITRU$/i, re: /^Giấy ra viện nội trú$/i, label: 'Giấy ra viện nội trú - Giám đốc (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru', roles: ['GD'] },
     BK_NGT: { kh: /^BANGKECHIPHI_KCB_6556$/i, re: /^BẢNG KÊ BHYT NGOẠI TRÚ/i, label: 'Bảng kê BHYT ngoại trú (ký trên PDF)', pdf: true, tab: 'Bảng kê', only: 'ngoaitru' },
     BK_NGT_K: { kh: /^BANGKECHIPHI_KCB_6556_KHONG_BHYT$/i, re: /^BẢNG KÊ KBHYT NGOẠI TRÚ/i, label: 'Bảng kê không BHYT ngoại trú (ký trên PDF)', pdf: true, tab: 'Bảng kê', only: 'ngoaitru' },
     // Phiếu điều trị: mỗi tờ điều trị chưa ký là 1 dòng "Phiếu theo dõi điều trị đơn nội trú (Phiếu: n - ...)"
@@ -50,6 +53,13 @@
     NV: { label: 'Nhân viên lập phiếu', optRe: /NHÂN VIÊN LẬP PHIẾU/i, anchor: 'NGƯỜI LẬP BẢNG KÊ' },
     KT: { label: 'Kế toán', optRe: /KẾ TOÁN/i, anchor: 'KẾ TOÁN VIỆN PHÍ' }
   };
+  // Mọi vai trò ký PDF theo chữ trên phiếu (Bảng kê + vai trò cố định của phiếu khác, VD Giấy ra viện)
+  const PDF_ROLES = {
+    ...BK_ROLES,
+    GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ' }
+  };
+  // Vai trò cần ký của 1 loại phiếu PDF: phiếu có vai trò cố định (GRV) hoặc vai trò bảng kê người dùng chọn
+  const rolesOf = (c, opts) => CODES[c].roles || (opts && opts.roles) || ['NV', 'KT'];
   const todayVN = () => { const d = new Date(); return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`; };
 
   const SIGN_WAIT_MS = 8000; // thời gian chờ tối đa mỗi phiếu chuyển "Đã ký" sau khi bấm Ký
@@ -934,51 +944,54 @@
   }
 
   async function signBangKe(ctx, roleKeys, dryRun, code = 'BANGKE') {
+    roleKeys = CODES[code].roles || roleKeys;
+    const tag = code === 'BANGKE' ? 'BK' : code;
     let ks = await ensureKhac(ctx, CODES[code].tab || 'Khác');
     await waitGridStable(ctx);
     const tr = rowForCode(currentKySoFor(ctx) || ks, code);
-    if (!tr) return { code, result: 'skip', note: 'Không có phiếu bảng kê' };
+    if (!tr) return { code, result: 'skip', note: code === 'GRV' ? 'Không có phiếu Giấy ra viện nội trú' : 'Không có phiếu bảng kê' };
     const signed = signedRolesText(tr);
     if (ctx.bkSigned) ctx.bkSigned[code] = signed; // để ghi nhận vai trò nào đã ký (xuất Excel vị trí chưa ký)
     // Ô trạng thái của Bảng kê không đáng tin ("Đã ký" dù mới 1 vai trò ký) -> dựa vào dòng "<vai trò> đã ký" dưới tên phiếu.
     // Chỉ bỏ qua theo trạng thái khi "Đã ký" mà HIS không ghi vai trò nào.
     if (rowStatus(tr) === 'done' && !signed) return { code, result: 'skip', note: 'Đã ký từ trước' };
     const ORDER = ['NV', 'KT']; // Nhân viên lập phiếu ký trước, Kế toán ký sau
-    const todo = roleKeys.filter(k => !BK_ROLES[k].optRe.test(signed)).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
+    const todo = roleKeys.filter(k => !PDF_ROLES[k].optRe.test(signed)).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
     if (!todo.length) return { code, result: 'skip', note: `Đã ký (${signed.trim()})` };
     // Kế toán chỉ ký được khi Nhân viên lập phiếu đã ký (hoặc ký cùng lượt)
-    if (todo.includes('KT') && !todo.includes('NV') && !BK_ROLES.NV.optRe.test(signed)) {
+    if (todo.includes('KT') && !todo.includes('NV') && !PDF_ROLES.NV.optRe.test(signed)) {
       return { code, result: 'skip', note: 'Kế toán chỉ ký được sau Nhân viên lập phiếu -> tích thêm "Nhân viên lập phiếu" để ký cùng lượt' };
     }
     const { btn, why } = findSignButton(tr);
     if (!btn) return { code, result: 'error', note: why };
 
-    ctx.log(`  BK: mở trình ký PDF (${todo.map(k => BK_ROLES[k].label).join(' + ')})...`);
-    const ready = await openPdfViewer(ctx, btn, () => rowForCode(currentKySoFor(ctx) || ks, code), 'BK');
+    ctx.log(`  ${tag}: mở trình ký PDF (${todo.map(k => PDF_ROLES[k].label).join(' + ')})...`);
+    const ready = await openPdfViewer(ctx, btn, () => rowForCode(currentKySoFor(ctx) || ks, code), tag);
     if (ready !== true) {
       if (ready) return { code, result: 'error', note: ready };
-      if (signed) {
+      if (signed && code !== 'GRV') {
         // HIS: tài khoản đã ký phiếu này rồi thì chỉ hiện/tải file đã ký, KHÔNG mở trình ký lần 2
         return { code, result: 'skip', note: `HIS không mở trình ký vì phiếu đã có chữ ký (${signed.trim()}). Một tài khoản chỉ ký bảng kê 1 lần -> vai trò còn lại phải ký bằng tài khoản khác, hoặc lần sau tích cả 2 vai trò để ký cùng lượt.` };
       }
+      if (code === 'GRV' && signed) return { code, result: 'error', note: `HIS không mở trình ký (phiếu đã có: ${signed.trim()}). Có thể tài khoản này không có vai trò Giám đốc hoặc đã ký rồi.` };
       return { code, result: 'error', note: `Quá ${PDF_OPEN_WAIT_MS / 1000} giây HIS chưa mở xong trình ký PDF` };
     }
 
-    const info = await mainCall('pdfText', { patterns: [BK_ROLES.NV.anchor, BK_ROLES.KT.anchor, 'ký, ghi rõ họ tên', 'XÁC NHẬN CỦA NGƯỜI BỆNH'] });
+    const info = await mainCall('pdfText', { patterns: [...new Set([PDF_ROLES.NV.anchor, PDF_ROLES.KT.anchor, ...todo.map(k => PDF_ROLES[k].anchor)]), 'ký, ghi rõ họ tên', 'XÁC NHẬN CỦA NGƯỜI BỆNH'] });
     const hitsOf = text => info.hits.filter(h => h.s.toUpperCase().includes(text));
     // Mẫu không có "NGƯỜI LẬP BẢNG KÊ" (VD bảng kê KHÔNG BHYT ngoại trú): Nhân viên lập phiếu ký ở CỘT TRÁI,
     // cùng hàng với "KẾ TOÁN VIỆN PHÍ" (thẳng cột với "XÁC NHẬN CỦA NGƯỜI BỆNH" nếu có)
-    if (todo.includes('NV') && !hitsOf(BK_ROLES.NV.anchor).length && hitsOf(BK_ROLES.KT.anchor).length) {
-      const kt = hitsOf(BK_ROLES.KT.anchor).sort((a, b) => b.page - a.page || a.y - b.y)[0];
+    if (todo.includes('NV') && !hitsOf(PDF_ROLES.NV.anchor).length && hitsOf(PDF_ROLES.KT.anchor).length) {
+      const kt = hitsOf(PDF_ROLES.KT.anchor).sort((a, b) => b.page - a.page || a.y - b.y)[0];
       const xn = hitsOf('XÁC NHẬN CỦA NGƯỜI BỆNH').filter(h => h.page === kt.page).sort((a, b) => b.y - a.y)[0];
       const pg = info.pages.find(p => p.n === kt.page) || { w: 595 };
       const cx = xn ? xn.x + xn.w / 2 : pg.w * 0.25;
-      info.hits.push({ page: kt.page, s: BK_ROLES.NV.anchor, x: cx - kt.w / 2, y: kt.y, w: kt.w, fallback: true });
+      info.hits.push({ page: kt.page, s: PDF_ROLES.NV.anchor, x: cx - kt.w / 2, y: kt.y, w: kt.w, fallback: true });
       ctx.log('  BK: mẫu không có "NGƯỜI LẬP BẢNG KÊ" -> đặt chữ ký Nhân viên ở cột trái, cùng hàng Kế toán');
     }
     const placed = {};
     for (const k of todo) {
-      const role = BK_ROLES[k];
+      const role = PDF_ROLES[k];
       const pages = info.hits.filter(h => h.s.toUpperCase().includes(role.anchor)).map(h => h.page);
       if (!pages.length) throw new Error(`Không tìm thấy chữ "${role.anchor}" trong bảng kê`);
       const page = Math.max(...pages);
@@ -999,13 +1012,13 @@
       }
       if (!moved) throw new Error(`Không kéo được chữ ký "${role.label}" vào đúng vị trí`);
       placed[k] = { page, left: t.left, top: t.top };
-      ctx.log(`  BK: đặt chữ ký ${role.label} dưới "${role.anchor}" (trang ${page})`);
+      ctx.log(`  ${tag}: đặt chữ ký ${role.label} dưới "${role.anchor}" (trang ${page})`);
     }
     // Mỗi vai trò chỉ giữ ĐÚNG 1 khung (khung vừa đặt). Mạng rớt/trình ký treo rồi chạy lại, hoặc HIS tự thêm khung
     // chậm do máy lag -> có thể dư khung cùng vai trò, bấm Hoàn tất sẽ ký 2 lần -> xóa khung dư trước khi hoàn tất.
     await sleep(800);
     for (const k of todo) {
-      const role = BK_ROLES[k], p = placed[k];
+      const role = PDF_ROLES[k], p = placed[k];
       const atTarget = x => wrapperPage(x) === p.page
         && Math.abs((parseFloat(x.style.left) || 0) - p.left) < 4 && Math.abs((parseFloat(x.style.top) || 0) - p.top) < 4;
       for (let round = 0; round < 3; round++) {
@@ -1014,7 +1027,7 @@
         if (!keep) throw new Error(`Không còn khung chữ ký "${role.label}" ở đúng vị trí -> chưa ký, chạy lại sau`);
         const extra = ws.filter(x => x !== keep);
         if (!extra.length) break;
-        ctx.log(`  BK: ⚠ dư ${extra.length} khung chữ ký ${role.label} (do mạng chậm/trình ký treo) -> xóa, chỉ giữ 1`);
+        ctx.log(`  ${tag}: ⚠ dư ${extra.length} khung chữ ký ${role.label} (do mạng chậm/trình ký treo) -> xóa, chỉ giữ 1`);
         for (const x of extra) {
           if (!await removeWrapper(x)) throw new Error(`Không xóa được khung chữ ký ${role.label} bị dư -> chưa ký để tránh ký 2 lần`);
         }
@@ -1027,10 +1040,10 @@
       return { code, result: 'skip', note: 'CHẠY THỬ: đã đặt chữ ký, CHƯA bấm "Hoàn tất ký số". Bạn kiểm tra rồi bấm Đóng.', dry: true };
     }
 
-    const err = await completePdfSign(ctx, 'BK');
+    const err = await completePdfSign(ctx, tag);
     if (err) return { code, result: 'error', note: err };
-    if (ctx.bkSigned) ctx.bkSigned[code] = (signed + ' ' + todo.map(k => BK_ROLES[k].label).join(' ')).toUpperCase();
-    return { code, result: 'ok', note: `Đã ký (${todo.map(k => BK_ROLES[k].label).join(' + ')})` };
+    if (ctx.bkSigned) ctx.bkSigned[code] = (signed + ' ' + todo.map(k => PDF_ROLES[k].label).join(' ')).toUpperCase();
+    return { code, result: 'ok', note: `Đã ký (${todo.map(k => PDF_ROLES[k].label).join(' + ')})` };
   }
 
   // Bấm nút ký trên dòng phiếu rồi chờ trình ký PDF mở xong.
@@ -1784,13 +1797,13 @@
   const itemsFor = (codes, opts) => codes.flatMap(c =>
     c === 'PDT' ? pdtDays(opts).map(d => `PDT:${d}`)
       : c === 'CLS' || c === 'HSBA' || c === 'TTPT' ? [c]
-      : CODES[c].pdf ? (opts.roles || ['NV', 'KT']).map(k => `${c}:${k}`)
+      : CODES[c].pdf ? rolesOf(c, opts).map(k => `${c}:${k}`)
         : [c]);
   const itemLabel = it => {
     const [c, x] = it.split(':');
     if (c === 'PDT') return `Phiếu điều trị ngày ${x}`;
     const name = (CODES[c] ? CODES[c].label : c).replace(/ \(ký trên PDF.*\)$/, '');
-    return x ? `${name} - vai trò ${BK_ROLES[x] ? BK_ROLES[x].label : x}` : name;
+    return x ? `${name} - vai trò ${PDF_ROLES[x] ? PDF_ROLES[x].label : x}` : name;
   };
   // Kết quả coi là "đã xong": ký thành công, đã ký từ trước, hoặc không có phiếu / HIS báo không có dữ liệu
   const isDoneResult = r => !!r && !r.dry && (r.result === 'ok' || r.nodata || /^(Không có phiếu|Đã ký)/i.test(r.note || ''));
@@ -1855,12 +1868,12 @@
       }
       const r = rs.find(x => x.code === c);
       if (CODES[c].pdf) {
-        const roles = opts.roles || ['NV', 'KT'];
+        const roles = rolesOf(c, opts);
         if (isDoneResult(r)) { roles.forEach(k => { mine[`${c}:${k}`] = at; }); continue; }
         // Vai trò nào đã có chữ ký (HIS ghi dưới tên phiếu) thì coi là xong, còn lại là chưa ký
         const signed = (ctxInfo && ctxInfo.bkSigned && ctxInfo.bkSigned[c]) || '';
         roles.forEach(k => {
-          if (BK_ROLES[k].optRe.test(signed)) mine[`${c}:${k}`] = at;
+          if (PDF_ROLES[k].optRe.test(signed)) mine[`${c}:${k}`] = at;
           else missing.push({ it: `${c}:${k}`, note: r ? r.note : 'Chưa chạy tới' });
         });
         continue;
@@ -2275,7 +2288,7 @@
     const pageCodes = Object.keys(CODES).filter(codeOnThisPage);
     // Mỗi loại phiếu 1 ô; phần tùy chọn riêng (ngày, vai trò) hiện NGAY DƯỚI ô của phiếu đó
     const pdfBoxes = []; // các loại Bảng kê (dùng chung dòng "Vai trò bảng kê")
-    const isBk = code => CODES[code].pdf && !['PDT', 'CLS', 'HSBA', 'TTPT'].includes(code);
+    const isBk = code => CODES[code].pdf && !CODES[code].roles && !['PDT', 'CLS', 'HSBA', 'TTPT'].includes(code);
     const lastBk = pageCodes.filter(isBk).pop();
     const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     let bkRoles = null;
@@ -2484,7 +2497,7 @@
           : c === 'TTPT' ? `Kết quả thủ thuật/phẫu thuật - chỉ ca đã chốt do tài khoản ${myStaffId() || '?'} làm, sau giờ kết thúc` +
             (panel.querySelector('.ksh-ttwait:checked') ? ' (ca chưa tới giờ: tự chờ tới giờ rồi ký - để mở tab HIS)' : '')
           : c === 'HSBA' ? `Bệnh án (${hrolesPre.map(k => HSBA_ROLES[k].label).join(' + ')})`
-            : CODES[c].pdf ? `${CODES[c].label.replace(/ \(ký trên PDF\)/, '')} (${roles.map(k => BK_ROLES[k].label).join(' + ')})` : c).join(', ');
+            : CODES[c].pdf ? `${CODES[c].label.replace(/ \(ký trên PDF\)/, '')} (${rolesOf(c, { roles }).map(k => PDF_ROLES[k].label).join(' + ')})` : c).join(', ');
       if (!dryRun && !confirm(`Ký số ${desc} cho ${list.length} bệnh nhân?\n\nChữ ký số có giá trị pháp lý. Chỉ chọn những hồ sơ đã rà soát xong.`)) return;
       $('.ksh-log').innerHTML = '';
       const hroles = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
