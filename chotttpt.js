@@ -995,7 +995,10 @@
   //  - 1 người 2 ca chồng giờ (do lần xếp trước không thấy ca đã chốt) -> đổi 1 ca sang người cùng nhóm đang rảnh
   function caCanSua(day, loc, khoa) {
     const mays = mayList(), off = new Set(cfg.off || []), truc = trucPid();
-    const done = day.done.filter(d => !gioSai(d) && d.p);
+    // thứ tự cố định (DS tải song song nên day.done mỗi lần một thứ tự -> đề xuất đổi người khác nhau)
+    const all = [...day.done].sort((a, b) => (a.bd ?? 1e9) - (b.bd ?? 1e9) || (a.cd ?? 0) - (b.cd ?? 0)
+      || String(a.bn.MABENHNHAN).localeCompare(String(b.bn.MABENHNHAN)) || String(a.madv).localeCompare(String(b.madv)));
+    const done = all.filter(d => !gioSai(d) && d.p);
     const ivP = new Map(), ivM = new Map();
     const addIv = (map, k, iv) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(iv); };
     for (const d of done) {
@@ -1005,7 +1008,7 @@
     }
     const ent = new Map();
     const get = d => { if (!ent.has(d)) ent.set(d, { d, ly: [], p: d.p, may: d.may, bd: d.bd, kt: d.kt }); return ent.get(d); };
-    for (const d of day.done) {
+    for (const d of all) {
       const r = ruleOf(d.ten);
       if (gioSai(d)) { const e = get(d); e.ly.push(`giờ đã lưu ${gioTxt(d)}`); e.bd = ktOk(d) && r && r.dur ? d.kt - r.dur : null; }
       if (kqLoi(d)) get(d).ly.push(`cột Kết quả "${d.kqDv}"`);
