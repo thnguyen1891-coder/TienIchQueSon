@@ -1351,6 +1351,21 @@
   const CLS_SKIP_KH = /^(KQ_TEST_TAM_LY|PHIEU_DO_CN_HO_HAP|KQ_TTPT$)/i;
   const CLS_SKIP_NAME = /TEST TÂM LÝ|ĐO CHỨC NĂNG HÔ HẤP/i;
   const clsSkipped = tr => CLS_SKIP_KH.test(cellText(tr, 'KY_HIEU_PHIEU')) || CLS_SKIP_NAME.test(clsName(tr));
+  // Người chỉ định của phiếu CLS: phiếu KẾT QUẢ có mã BS chỉ định (MA_BACSI_CHIDINH); phiếu CHỈ ĐỊNH chỉ có tên (NGUOI_CHI_DINH)
+  // -> người nào chỉ định thì người đó ký. So mã trước, không có mã thì so tên (bỏ học hàm "BSYHCT." ...)
+  const bareName = s => normName(String(s || '').replace(/^\s*((BS|ThS|TS|BSCK|CN|YS|ĐD|KTV|DS)[\wÀ-ỹ]*\.?\s*)+/i, ''));
+  function myStaffName() {
+    const a = Array.from(document.querySelectorAll('a.mau')).map(x => x.textContent.trim()).find(t => /^\d+-\S/.test(t));
+    return a ? a.replace(/^\d+-/, '').trim() : '';
+  }
+  function clsOwner(tr) {
+    const ma = cellText(tr, 'MA_BACSI_CHIDINH');
+    const ten = (cellText(tr, 'NGUOI_CHI_DINH') || cellText(tr, 'BACSI_CHIDINH')).replace(/:+$/, '').trim();
+    const me = myStaffId(), myName = bareName(myStaffName());
+    if (ma) return { mine: !!me && ma === me, who: ten || `mã ${ma}` };
+    if (ten) return { mine: !!myName && bareName(ten) === myName, who: ten };
+    return { mine: null, who: '' }; // không rõ người chỉ định
+  }
   const clsTodo = tr => {
     if (clsSkipped(tr)) return false;
     const s = rowStatus(tr);
@@ -1426,6 +1441,13 @@
         loggedSkip = true;
         const sk = findDocRows(currentKySoFor(ctx) || ks).filter(tr => clsSkipped(tr) && rowStatus(tr) !== 'done');
         if (sk.length) ctx.log(`  CLS: ⏭ bỏ qua (không ký) ${sk.length} phiếu: ${[...new Set(sk.map(clsName))].join('; ')}`);
+        if (ctx.clsMine) {
+          const todo = findDocRows(currentKySoFor(ctx) || ks).filter(tr => cellText(tr, 'KY_HIEU_PHIEU') && clsTodo(tr));
+          const other = todo.filter(tr => clsOwner(tr).mine === false), unk = todo.filter(tr => clsOwner(tr).mine === null);
+          if (other.length) ctx.log(`  CLS: ⏭ ${other.length} phiếu do người khác chỉ định -> người đó ký: ` +
+            other.map(tr => `${clsName(tr)} (${clsOwner(tr).who})`).join('; '));
+          if (unk.length) ctx.log(`  CLS: ⏭ ${unk.length} phiếu không rõ người chỉ định -> không ký, kiểm tra tay: ${[...new Set(unk.map(clsName))].join('; ')}`);
+        }
       }
       // Thứ tự: PHIẾU CHỈ ĐỊNH ký trước, rồi phiếu khác, KẾT QUẢ ký sau cùng
       const rank = tr => {
@@ -1435,7 +1457,7 @@
         return 1;
       };
       const rows = findDocRows(currentKySoFor(ctx) || ks)
-        .filter(tr => cellText(tr, 'KY_HIEU_PHIEU') && clsTodo(tr) && !tried.has(clsKey(tr)))
+        .filter(tr => cellText(tr, 'KY_HIEU_PHIEU') && clsTodo(tr) && !tried.has(clsKey(tr)) && (!ctx.clsMine || clsOwner(tr).mine === true))
         .sort((a, b) => rank(a) - rank(b));
       const tr = rows[0];
       if (!tr) break;
@@ -1453,7 +1475,7 @@
       if (dryRun) break;
     }
     if (!tried.size) {
-      const r = { code: 'CLS', result: 'skip', note: 'Không có phiếu cận lâm sàng chưa ký' };
+      const r = { code: 'CLS', result: 'skip', note: ctx.clsMine ? 'Không có phiếu cận lâm sàng chưa ký do bạn chỉ định' : 'Không có phiếu cận lâm sàng chưa ký' };
       ctx.log(`  CLS: ⏭ ${r.note}`);
       results.push(r);
     }
@@ -1624,7 +1646,7 @@
     const firstTab = CODES[codes.length ? codes[0] : pdfCodes[0]].tab || 'Khác';
     log(`  - mở tab ${firstTab}...`);
     await openTab(ks, firstTab);
-    const ctx = { p, info, ks, log, curTab: firstTab, bkSigned: opts.ctxInfo && opts.ctxInfo.bkSigned };
+    const ctx = { p, info, ks, log, curTab: firstTab, bkSigned: opts.ctxInfo && opts.ctxInfo.bkSigned, clsMine: opts.clsMine !== false };
     if (dryRun) {
       if (pdfCodes[0] === 'HSBA') {
         try { await signHsbaAll(ctx, opts.hroles || [], true); }
@@ -2182,7 +2204,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 13.9)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.0)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2242,6 +2264,13 @@
           tu.value = den.value = isoOf(new Date());
           codesBox.dispatchEvent(new Event('change'));
         });
+      }
+      if (code === 'CLS') {
+        const cm = document.createElement('div');
+        cm.className = 'ksh-roles';
+        cm.innerHTML = '<label title="Phiếu chỉ định / kết quả CLS: người nào chỉ định thì người đó ký. Phiếu do BS khác chỉ định (hoặc không rõ người chỉ định) sẽ bỏ qua và ghi vào nhật ký. Bỏ tick = ký mọi phiếu chưa ký như trước.">' +
+          '<input type="checkbox" class="ksh-clsmine" checked> Chỉ ký phiếu <b>do tôi chỉ định</b></label>';
+        codesBox.appendChild(cm);
       }
       if (code === 'TTPT') {
         const tw = document.createElement('div');
@@ -2414,7 +2443,9 @@
       }
       const hrolesPre = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
       const desc = codes.map(c => c === 'PDT' ? `Phiếu điều trị tạo ${ngayTxt}`
-        : c === 'CLS' ? 'Cận lâm sàng (mọi phiếu chưa ký, trừ kết quả TTPT)'
+        : c === 'CLS' ? (panel.querySelector('.ksh-clsmine:checked')
+          ? `Cận lâm sàng (phiếu chưa ký do ${myStaffName() || myStaffId() || 'bạn'} chỉ định, trừ kết quả TTPT)`
+          : 'Cận lâm sàng (mọi phiếu chưa ký, trừ kết quả TTPT)')
           : c === 'TTPT' ? `Kết quả thủ thuật/phẫu thuật - chỉ ca đã chốt do tài khoản ${myStaffId() || '?'} làm, sau giờ kết thúc` +
             (panel.querySelector('.ksh-ttwait:checked') ? ' (ca chưa tới giờ: tự chờ tới giờ rồi ký - để mở tab HIS)' : '')
           : c === 'HSBA' ? `Bệnh án (${hrolesPre.map(k => HSBA_ROLES[k].label).join(' + ')})`
@@ -2423,7 +2454,8 @@
       $('.ksh-log').innerHTML = '';
       const hroles = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
       if (codes.includes('HSBA') && !hroles.length) { alert('Chọn ít nhất 1 vai trò ký bệnh án.'); return; }
-      run(list, codes, dryRun, ui, { roles, tu, den, hroles, skipDone: $('.ksh-skipdone').checked, waitTtpt: !!panel.querySelector('.ksh-ttwait:checked') });
+      run(list, codes, dryRun, ui, { roles, tu, den, hroles, skipDone: $('.ksh-skipdone').checked, waitTtpt: !!panel.querySelector('.ksh-ttwait:checked'),
+        clsMine: !!panel.querySelector('.ksh-clsmine:checked') });
     };
     $('.ksh-dry').addEventListener('click', () => start(true));
     $('.ksh-start').addEventListener('click', () => start(false));
