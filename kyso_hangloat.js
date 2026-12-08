@@ -2241,7 +2241,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.3)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.4)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2376,7 +2376,11 @@
     const updateCount = () => { $('.ksh-count').textContent = `${checked().length}/${patients.length} BN`; };
 
     const ui = {
-      log: msg => { const d = document.createElement('div'); d.textContent = msg; $('.ksh-log').appendChild(d); $('.ksh-log').scrollTop = 1e9; },
+      log: msg => {
+        const lg = $('.ksh-log'), first = !lg.firstChild;
+        const d = document.createElement('div'); d.textContent = msg; lg.appendChild(d); lg.scrollTop = 1e9;
+        if (first) panel.scrollTop = 1e9; // dòng đầu: kéo panel xuống để thấy khung nhật ký
+      },
       status: msg => { $('.ksh-status').textContent = msg; },
       setRunning: on => {
         $('.ksh-start').disabled = on; $('.ksh-dry').disabled = on; $('.ksh-reload').disabled = on;
@@ -2505,7 +2509,7 @@
     #bhyt-ksh-launch { position: fixed; left: 12px; bottom: 12px; z-index: 2147483000; padding: 6px 12px; font: bold 12px Arial;
       color: #fff; background: #0d47a1; border: 1px solid #08306b; border-radius: 4px; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
     #bhyt-ksh-panel { display: none; flex-direction: column; position: fixed; left: 12px; bottom: 48px; z-index: 2147483000;
-      width: 440px; max-width: calc(100vw - 24px); max-height: calc(100vh - 60px); overflow: hidden; box-sizing: border-box; background: #fff; border: 1px solid #0d47a1; border-radius: 6px; font: 12px Arial; color: #222;
+      width: 440px; max-width: calc(100vw - 24px); max-height: calc(100vh - 60px); overflow-x: hidden; overflow-y: auto; box-sizing: border-box; background: #fff; border: 1px solid #0d47a1; border-radius: 6px; font: 12px Arial; color: #222;
       box-shadow: 0 4px 16px rgba(0,0,0,.3); }
     #bhyt-ksh-panel .ksh-head { display: flex; justify-content: space-between; padding: 6px 10px; background: #0d47a1; color: #fff; border-radius: 5px 5px 0 0; }
     #bhyt-ksh-panel .ksh-x { cursor: pointer; }
@@ -2532,7 +2536,8 @@
     #bhyt-ksh-panel .ksh-rs-n { font-size: 11px; }
     #bhyt-ksh-panel .ksh-stop { background: #c62828; color: #fff; border-color: #8e0000; }
     #bhyt-ksh-panel button:disabled { opacity: .5; cursor: default; }
-    /* Chỉ danh sách BN được co lại khi panel chạm 75vh; trạng thái + nhật ký luôn đủ cao, không đè lên nhau */
+    /* Chỉ danh sách BN được co lại khi panel chạm đáy màn hình; vẫn thiếu chỗ (màn hình thấp) thì cả panel có thanh kéo
+       -> nhật ký luôn kéo xuống xem được, không bị cắt mất */
     #bhyt-ksh-panel > * { flex-shrink: 0; }
     #bhyt-ksh-panel > .ksh-list { flex-shrink: 1; }
     #bhyt-ksh-panel .ksh-status { padding: 6px 10px 4px; font-size: 13.5px; line-height: 1.4; font-weight: bold; color: #0d47a1;
