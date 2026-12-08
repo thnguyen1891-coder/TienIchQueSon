@@ -24,8 +24,8 @@
     // Bảng kê ký trên PDF (tab = tab chứa phiếu trong cửa sổ ký số)
     BANGKE: { kh: /BANG_KE_CHI_PHI/i, re: /^BẢNG KÊ NỘI TRÚ|^BẢNG KÊ/i, label: 'Bảng kê nội trú (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru' },
     // Giấy ra viện nội trú (bản PDF, KHÔNG phải "XML ... GIẤY RA VIỆN CT03"): BS điều trị + Trưởng khoa ký ở khoa,
-    // còn lại ô "Đại diện đơn vị" = vai trò Giám đốc. HIS tự thêm sẵn khung "C2. Giám Đốc" nhưng đặt sai chỗ -> kéo về dưới chữ.
-    GRV: { kh: /^GIAYRAVIEN_NOITRU$/i, re: /^Giấy ra viện nội trú$/i, label: 'Giấy ra viện nội trú - Giám đốc (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru', roles: ['GD'] },
+    // 2 vị trí: Trưởng khoa (dưới "Người hành nghề khám bệnh, chữa bệnh") và Giám đốc (dưới "Đại diện đơn vị"). HIS tự thêm sẵn khung "C2. Giám Đốc" nhưng đặt sai chỗ -> kéo về dưới chữ.
+    GRV: { kh: /^GIAYRAVIEN_NOITRU$/i, re: /^Giấy ra viện nội trú$/i, label: 'Giấy ra viện nội trú (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru', roleSet: ['TK', 'GD'] },
     BK_NGT: { kh: /^BANGKECHIPHI_KCB_6556$/i, re: /^BẢNG KÊ BHYT NGOẠI TRÚ/i, label: 'Bảng kê BHYT ngoại trú (ký trên PDF)', pdf: true, tab: 'Bảng kê', only: 'ngoaitru' },
     BK_NGT_K: { kh: /^BANGKECHIPHI_KCB_6556_KHONG_BHYT$/i, re: /^BẢNG KÊ KBHYT NGOẠI TRÚ/i, label: 'Bảng kê không BHYT ngoại trú (ký trên PDF)', pdf: true, tab: 'Bảng kê', only: 'ngoaitru' },
     // Phiếu điều trị: mỗi tờ điều trị chưa ký là 1 dòng "Phiếu theo dõi điều trị đơn nội trú (Phiếu: n - ...)"
@@ -56,10 +56,13 @@
   // Mọi vai trò ký PDF theo chữ trên phiếu (Bảng kê + vai trò cố định của phiếu khác, VD Giấy ra viện)
   const PDF_ROLES = {
     ...BK_ROLES,
+    TK: { label: 'Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'NGƯỜI HÀNH NGHỀ KHÁM BỆNH' },
     GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ' }
   };
-  // Vai trò cần ký của 1 loại phiếu PDF: phiếu có vai trò cố định (GRV) hoặc vai trò bảng kê người dùng chọn
-  const rolesOf = (c, opts) => CODES[c].roles || (opts && opts.roles) || ['NV', 'KT'];
+  // Vai trò cần ký của 1 loại phiếu PDF: Giấy ra viện (opts.groles: TK/GD) hoặc Bảng kê (opts.roles: NV/KT)
+  const rolesOf = (c, opts) => CODES[c].roleSet
+    ? ((opts && opts.groles && opts.groles.length) ? opts.groles : CODES[c].roleSet)
+    : (opts && opts.roles) || ['NV', 'KT'];
   const todayVN = () => { const d = new Date(); return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`; };
 
   const SIGN_WAIT_MS = 8000; // thời gian chờ tối đa mỗi phiếu chuyển "Đã ký" sau khi bấm Ký
@@ -944,7 +947,6 @@
   }
 
   async function signBangKe(ctx, roleKeys, dryRun, code = 'BANGKE') {
-    roleKeys = CODES[code].roles || roleKeys;
     const tag = code === 'BANGKE' ? 'BK' : code;
     let ks = await ensureKhac(ctx, CODES[code].tab || 'Khác');
     await waitGridStable(ctx);
@@ -955,7 +957,7 @@
     // Ô trạng thái của Bảng kê không đáng tin ("Đã ký" dù mới 1 vai trò ký) -> dựa vào dòng "<vai trò> đã ký" dưới tên phiếu.
     // Chỉ bỏ qua theo trạng thái khi "Đã ký" mà HIS không ghi vai trò nào.
     if (rowStatus(tr) === 'done' && !signed) return { code, result: 'skip', note: 'Đã ký từ trước' };
-    const ORDER = ['NV', 'KT']; // Nhân viên lập phiếu ký trước, Kế toán ký sau
+    const ORDER = ['NV', 'KT', 'TK', 'GD']; // Nhân viên lập phiếu ký trước, Kế toán ký sau; Trưởng khoa trước Giám đốc
     const todo = roleKeys.filter(k => !PDF_ROLES[k].optRe.test(signed)).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
     if (!todo.length) return { code, result: 'skip', note: `Đã ký (${signed.trim()})` };
     // Kế toán chỉ ký được khi Nhân viên lập phiếu đã ký (hoặc ký cùng lượt)
@@ -973,7 +975,7 @@
         // HIS: tài khoản đã ký phiếu này rồi thì chỉ hiện/tải file đã ký, KHÔNG mở trình ký lần 2
         return { code, result: 'skip', note: `HIS không mở trình ký vì phiếu đã có chữ ký (${signed.trim()}). Một tài khoản chỉ ký bảng kê 1 lần -> vai trò còn lại phải ký bằng tài khoản khác, hoặc lần sau tích cả 2 vai trò để ký cùng lượt.` };
       }
-      if (code === 'GRV' && signed) return { code, result: 'error', note: `HIS không mở trình ký (phiếu đã có: ${signed.trim()}). Có thể tài khoản này không có vai trò Giám đốc hoặc đã ký rồi.` };
+      if (code === 'GRV' && signed) return { code, result: 'error', note: `HIS không mở trình ký (phiếu đã có: ${signed.trim()}). Có thể tài khoản này không có vai trò ${todo.map(k => PDF_ROLES[k].label).join(' / ')} hoặc đã ký rồi.` };
       return { code, result: 'error', note: `Quá ${PDF_OPEN_WAIT_MS / 1000} giây HIS chưa mở xong trình ký PDF` };
     }
 
@@ -1684,7 +1686,7 @@
         return [];
       }
       if (pdfCodes.length) {
-        const r = await signBangKe(ctx, opts.roles || ['NV', 'KT'], true, pdfCodes[0]);
+        const r = await signBangKe(ctx, rolesOf(pdfCodes[0], opts), true, pdfCodes[0]);
         log(`  BK: ${r.note}`);
         return [];
       }
@@ -1769,7 +1771,7 @@
         continue;
       }
       let r;
-      try { r = await signBangKe(ctx, opts.roles || ['NV', 'KT'], false, bkCode); }
+      try { r = await signBangKe(ctx, rolesOf(bkCode, opts), false, bkCode); }
       catch (e) {
         if (e.message === 'Đã dừng') throw e;
         r = { code: bkCode, result: 'error', note: e.message };
@@ -1971,7 +1973,8 @@
           pCodes = codes.filter(c => pend.some(it => it === c || it.startsWith(c + ':')));
           const roles = (opts.roles || []).filter(k => pend.some(it => it.endsWith(':' + k)));
           // Kế toán phải ký sau Nhân viên lập phiếu: nếu NV đã ký xong ở lượt trước thì chỉ còn KT
-          pOpts = { ...opts, roles: roles.length ? roles : opts.roles };
+          const groles = (opts.groles || []).filter(k => pend.some(it => it.endsWith(':' + k)));
+          pOpts = { ...opts, roles: roles.length ? roles : opts.roles, groles: groles.length ? groles : opts.groles };
         }
         ui.status(`${dryRun ? 'Chạy thử' : 'Đang ký'} ${i + 1}/${list.length}: ${p.name}`);
         ui.log(`${i + 1}. ${p.name} (${p.phieu})${pCodes !== codes ? ' - chỉ ký: ' + itemsFor(pCodes, pOpts).map(itemLabel).join(', ') : ''}`);
@@ -2288,7 +2291,7 @@
     const pageCodes = Object.keys(CODES).filter(codeOnThisPage);
     // Mỗi loại phiếu 1 ô; phần tùy chọn riêng (ngày, vai trò) hiện NGAY DƯỚI ô của phiếu đó
     const pdfBoxes = []; // các loại Bảng kê (dùng chung dòng "Vai trò bảng kê")
-    const isBk = code => CODES[code].pdf && !CODES[code].roles && !['PDT', 'CLS', 'HSBA', 'TTPT'].includes(code);
+    const isBk = code => CODES[code].pdf && !CODES[code].roleSet && !['PDT', 'CLS', 'HSBA', 'TTPT'].includes(code);
     const lastBk = pageCodes.filter(isBk).pop();
     const isoOf = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     let bkRoles = null;
@@ -2338,6 +2341,13 @@
           `<label><input type="checkbox" class="ksh-hrole" value="${k}"> ${HSBA_ROLES[k].label}</label>`).join(' ');
         codesBox.appendChild(hr);
       }
+      if (CODES[code].roleSet) {
+        const gr = document.createElement('div');
+        gr.className = 'ksh-roles';
+        gr.innerHTML = 'Vai trò: ' + CODES[code].roleSet.map(k =>
+          `<label><input type="checkbox" class="ksh-grole" value="${k}"> ${PDF_ROLES[k].label}</label>`).join(' ');
+        codesBox.appendChild(gr);
+      }
       if (code === lastBk) {
         // 1 dòng chọn vai trò dùng chung cho các loại Bảng kê, đặt dưới ô bảng kê (cuối cùng)
         bkRoles = document.createElement('div');
@@ -2367,9 +2377,10 @@
     };
     // Lựa chọn hiện tại: loại phiếu, vai trò bảng kê, ngày phiếu điều trị
     function readSel() {
-      const codes = Array.from(codesBox.querySelectorAll('input[type="checkbox"]:checked:not(.ksh-role):not(.ksh-hrole)')).map(c => c.value).filter(c => CODES[c] && codeOnThisPage(c));
+      const codes = Array.from(codesBox.querySelectorAll('input[type="checkbox"]:checked:not(.ksh-role):not(.ksh-hrole):not(.ksh-grole)')).map(c => c.value).filter(c => CODES[c] && codeOnThisPage(c));
       const roles = Array.from(panel.querySelectorAll('.ksh-role:checked')).map(c => c.value);
-      return { codes, roles, ...readRange() };
+      const groles = Array.from(panel.querySelectorAll('.ksh-grole:checked')).map(c => c.value);
+      return { codes, roles, groles, ...readRange() };
     }
     // Khoảng ngày tạo phiếu điều trị -> { tu, den } dạng dd/mm/yyyy ('' nếu chưa chọn)
     function readRange() {
@@ -2467,13 +2478,15 @@
     const start = dryRun => {
       if (running) return;
       // Chỉ ký đúng các loại phiếu được tích (ô vai trò KHÔNG tự kéo theo việc ký Bảng kê)
-      const codes = Array.from(codesBox.querySelectorAll('input:checked:not(.ksh-role)')).map(c => c.value).filter(c => CODES[c] && codeOnThisPage(c));
+      const codes = Array.from(codesBox.querySelectorAll('input:checked:not(.ksh-role):not(.ksh-hrole):not(.ksh-grole)')).map(c => c.value).filter(c => CODES[c] && codeOnThisPage(c));
       const list = checked();
       if (!codes.length) { alert('Chọn ít nhất 1 loại phiếu.'); return; }
       if (!list.length) { alert('Chọn ít nhất 1 bệnh nhân.'); return; }
       if (findKySoScope()) { alert('Hãy đóng cửa sổ Ký số đang mở trước.'); return; }
       const roles = Array.from(panel.querySelectorAll('.ksh-role:checked')).map(c => c.value);
       if (codes.some(isBk) && !roles.length) { alert('Chọn vai trò ký Bảng kê: Nhân viên lập phiếu và/hoặc Kế toán.'); return; }
+      const groles = Array.from(panel.querySelectorAll('.ksh-grole:checked')).map(c => c.value);
+      if (codes.some(c => CODES[c].roleSet) && !groles.length) { alert('Chọn vai trò ký Giấy ra viện: Trưởng khoa và/hoặc Giám đốc.'); return; }
       const { tu, den } = readRange();
       let ngayTxt = '';
       if (codes.includes('PDT')) {
@@ -2497,12 +2510,12 @@
           : c === 'TTPT' ? `Kết quả thủ thuật/phẫu thuật - chỉ ca đã chốt do tài khoản ${myStaffId() || '?'} làm, sau giờ kết thúc` +
             (panel.querySelector('.ksh-ttwait:checked') ? ' (ca chưa tới giờ: tự chờ tới giờ rồi ký - để mở tab HIS)' : '')
           : c === 'HSBA' ? `Bệnh án (${hrolesPre.map(k => HSBA_ROLES[k].label).join(' + ')})`
-            : CODES[c].pdf ? `${CODES[c].label.replace(/ \(ký trên PDF\)/, '')} (${rolesOf(c, { roles }).map(k => PDF_ROLES[k].label).join(' + ')})` : c).join(', ');
+            : CODES[c].pdf ? `${CODES[c].label.replace(/ \(ký trên PDF\)/, '')} (${rolesOf(c, { roles, groles }).map(k => PDF_ROLES[k].label).join(' + ')})` : c).join(', ');
       if (!dryRun && !confirm(`Ký số ${desc} cho ${list.length} bệnh nhân?\n\nChữ ký số có giá trị pháp lý. Chỉ chọn những hồ sơ đã rà soát xong.`)) return;
       $('.ksh-log').innerHTML = '';
       const hroles = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
       if (codes.includes('HSBA') && !hroles.length) { alert('Chọn ít nhất 1 vai trò ký bệnh án.'); return; }
-      run(list, codes, dryRun, ui, { roles, tu, den, hroles, skipDone: $('.ksh-skipdone').checked, waitTtpt: !!panel.querySelector('.ksh-ttwait:checked'),
+      run(list, codes, dryRun, ui, { roles, groles, tu, den, hroles, skipDone: $('.ksh-skipdone').checked, waitTtpt: !!panel.querySelector('.ksh-ttwait:checked'),
         clsMine: !!panel.querySelector('.ksh-clsmine:checked') });
     };
     $('.ksh-dry').addEventListener('click', () => start(true));
