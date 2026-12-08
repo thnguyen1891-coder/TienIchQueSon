@@ -50,7 +50,6 @@
     NV: { label: 'Nhân viên lập phiếu', optRe: /NHÂN VIÊN LẬP PHIẾU/i, anchor: 'NGƯỜI LẬP BẢNG KÊ' },
     KT: { label: 'Kế toán', optRe: /KẾ TOÁN/i, anchor: 'KẾ TOÁN VIỆN PHÍ' }
   };
-  const DEFAULT_CODES = IS_PDT ? ['PDT'] : IS_NOITRU ? ['CT03', 'CT04'] : ['CT07'];
   const todayVN = () => { const d = new Date(); return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`; };
 
   const SIGN_WAIT_MS = 8000; // thời gian chờ tối đa mỗi phiếu chuyển "Đã ký" sau khi bấm Ký
@@ -2241,7 +2240,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.4)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.5)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2282,7 +2281,8 @@
     let bkRoles = null;
     pageCodes.forEach(code => {
       const lb = document.createElement('label');
-      lb.innerHTML = `<input type="checkbox" value="${code}" ${DEFAULT_CODES.includes(code) ? 'checked' : ''}> ${CODES[code].label}`;
+      // Không tích sẵn lựa chọn nào (trừ "Bỏ qua vị trí đã ký xong") - người dùng tự chọn
+      lb.innerHTML = `<input type="checkbox" value="${code}"> ${CODES[code].label}`;
       codesBox.appendChild(lb);
       if (isBk(code)) pdfBoxes.push(lb.querySelector('input'));
       if (code === 'PDT') {
@@ -2306,14 +2306,14 @@
         const cm = document.createElement('div');
         cm.className = 'ksh-roles';
         cm.innerHTML = '<label title="Phiếu chỉ định / kết quả CLS: người nào chỉ định thì người đó ký. Phiếu do BS khác chỉ định (hoặc không rõ người chỉ định) sẽ bỏ qua và ghi vào nhật ký. Bỏ tick = ký mọi phiếu chưa ký như trước.">' +
-          '<input type="checkbox" class="ksh-clsmine" checked> Chỉ ký phiếu <b>do tôi chỉ định</b></label>';
+          '<input type="checkbox" class="ksh-clsmine"> Chỉ ký phiếu <b>do tôi chỉ định</b></label>';
         codesBox.appendChild(cm);
       }
       if (code === 'TTPT') {
         const tw = document.createElement('div');
         tw.className = 'ksh-roles';
         tw.innerHTML = '<label title="Bấm Bắt đầu ký 1 lần rồi để đó: ca chưa tới giờ hoàn thành sẽ được tự ký khi tới giờ. Tab HIS phải để mở, giữ đăng nhập.">' +
-          '<input type="checkbox" class="ksh-ttwait" checked> Ca chưa tới giờ: <b>chờ tới giờ rồi tự ký</b> (để mở tab HIS)</label>';
+          '<input type="checkbox" class="ksh-ttwait"> Ca chưa tới giờ: <b>chờ tới giờ rồi tự ký</b> (để mở tab HIS)</label>';
         codesBox.appendChild(tw);
       }
       if (code === 'HSBA') {
@@ -2321,7 +2321,7 @@
         const hr = document.createElement('div');
         hr.className = 'ksh-roles';
         hr.innerHTML = 'Vai trò: ' + Object.keys(HSBA_ROLES).map(k =>
-          `<label><input type="checkbox" class="ksh-hrole" value="${k}" ${HSBA_ROLES[k].def ? 'checked' : ''}> ${HSBA_ROLES[k].label}</label>`).join(' ');
+          `<label><input type="checkbox" class="ksh-hrole" value="${k}"> ${HSBA_ROLES[k].label}</label>`).join(' ');
         codesBox.appendChild(hr);
       }
       if (code === lastBk) {
@@ -2329,21 +2329,11 @@
         bkRoles = document.createElement('div');
         bkRoles.className = 'ksh-roles';
         bkRoles.innerHTML = 'Vai trò: ' + Object.keys(BK_ROLES).map(k =>
-          // Trang Khám bệnh nội trú (khoa lâm sàng): mặc định chỉ ký NGƯỜI LẬP BẢNG KÊ (Nhân viên lập phiếu)
-          `<label><input type="checkbox" class="ksh-role" value="${k}" ${IS_PDT && k !== 'NV' ? '' : 'checked'}> ${BK_ROLES[k].label}</label>`).join(' ');
+          `<label><input type="checkbox" class="ksh-role" value="${k}"> ${BK_ROLES[k].label}</label>`).join(' ');
         codesBox.appendChild(bkRoles);
       }
     });
-    if (pdfBoxes.length) {
-      const roles = bkRoles;
-      // Tích vai trò mà chưa tích loại bảng kê nào -> tự tích loại bảng kê đầu tiên
-      roles.addEventListener('change', () => {
-        if (roles.querySelector('.ksh-role:checked') && !pdfBoxes.some(b => b.checked)) pdfBoxes[0].checked = true;
-      });
-      pdfBoxes.forEach(b => b.addEventListener('change', () => {
-        if (b.checked && !roles.querySelector('.ksh-role:checked')) roles.querySelectorAll('.ksh-role').forEach(c => { c.checked = true; });
-      }));
-    }
+    // (Bỏ việc tự tích vai trò / loại bảng kê: người dùng tự chọn; thiếu vai trò thì báo khi bấm ký)
 
     let patients = [];
     const renderList = () => {
@@ -2485,6 +2475,7 @@
           !confirm(`Khoảng ngày đang chọn KHÁC hôm nay (${todayVN()}).\nVẫn ký phiếu điều trị tạo ${ngayTxt}?`)) return;
       }
       const hrolesPre = Array.from(panel.querySelectorAll('.ksh-hrole:checked')).map(c => c.value);
+      if (codes.includes('HSBA') && !hrolesPre.length) { alert('Chọn ít nhất 1 vai trò ký bệnh án.'); return; }
       const desc = codes.map(c => c === 'PDT' ? `Phiếu điều trị tạo ${ngayTxt}`
         : c === 'CLS' ? (panel.querySelector('.ksh-clsmine:checked')
           ? `Cận lâm sàng (phiếu chưa ký do ${myStaffName() || myStaffId() || 'bạn'} chỉ định, trừ kết quả TTPT)`
