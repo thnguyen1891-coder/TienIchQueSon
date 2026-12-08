@@ -1028,13 +1028,17 @@
         const v = !fav.includes(B.may) && fav.includes(A.may) ? B : !fav.includes(A.may) && fav.includes(B.may) ? A : (B.cd ?? 0) >= (A.cd ?? 0) ? B : A;
         const rv = ruleOf(v.ten) || r;
         const g = rv && groupOf(rv.group);
-        const free = id => !clash(ivP.get(id), v.bd, v.kt + (rv ? rv.nghi || 0 : 0)) && ylJump(day.yl, id, v.bd, v.kt, v.bn.STT_BENHAN) == null
-          && !((toMin((cfg.tuGio || {})[id]) ?? -1e9) > v.bd);
-        const alt = ((g && g.staff) || []).filter(id => id !== p && id !== truc && !off.has(id) && isActive(id) && free(id))
-          .sort((a, b) => (ivP.get(a) || []).length - (ivP.get(b) || []).length)[0];
+        const ok0 = id => ylJump(day.yl, id, v.bd, v.kt, v.bn.STT_BENHAN) == null && !((toMin((cfg.tuGio || {})[id]) ?? -1e9) > v.bd);
+        const free = id => !clash(ivP.get(id), v.bd, v.kt + (rv ? rv.nghi || 0 : 0)) && ok0(id);
+        // ca đã chốt nên giờ cố định: không ai đủ thời gian nghỉ thì nhận người KHÔNG trùng giờ (chỉ thiếu phút nghỉ giữa ca)
+        const freeNgan = id => !(ivP.get(id) || []).some(iv => v.bd < iv[2].kt && iv[2].bd < v.kt) && ok0(id);
+        const cands = ((g && g.staff) || []).filter(id => id !== p && id !== truc && !off.has(id) && isActive(id))
+          .sort((a, b) => (ivP.get(a) || []).length - (ivP.get(b) || []).length);
+        let alt = cands.find(free), ngan = false;
+        if (!alt) { alt = cands.find(freeNgan); ngan = !!alt; }
         const e = get(v);
         if (alt) {
-          e.ly.push(`${shortName(p)} trùng giờ với ${(v === A ? B : A).bn.TENBENHNHAN}`);
+          e.ly.push(`${shortName(p)} trùng giờ với ${(v === A ? B : A).bn.TENBENHNHAN}${ngan ? ` (${shortName(alt)} nghỉ giữa ca ngắn hơn cấu hình)` : ''}`);
           e.p = alt;
           ivP.set(p, (ivP.get(p) || []).filter(iv => iv[2] !== v));
           addIv(ivP, alt, [v.bd, v.kt + (rv ? rv.nghi || 0 : 0), v]);
