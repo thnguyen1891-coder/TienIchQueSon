@@ -25,7 +25,7 @@
     BANGKE: { kh: /BANG_KE_CHI_PHI/i, re: /^BẢNG KÊ NỘI TRÚ|^BẢNG KÊ/i, label: 'Bảng kê nội trú (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru' },
     // Giấy ra viện nội trú (bản PDF, KHÔNG phải "XML ... GIẤY RA VIỆN CT03"): BS điều trị + Trưởng khoa ký ở khoa,
     // 2 vị trí: Trưởng khoa (dưới "Người hành nghề khám bệnh, chữa bệnh") và Giám đốc (dưới "Đại diện đơn vị"). HIS tự thêm sẵn khung "C2. Giám Đốc" nhưng đặt sai chỗ -> kéo về dưới chữ.
-    GRV: { kh: /^GIAYRAVIEN_NOITRU$/i, re: /^Giấy ra viện nội trú$/i, label: 'Giấy ra viện nội trú (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru', roleSet: ['TK', 'GD'] },
+    GRV: { kh: /^GIAYRAVIEN_NOITRU$/i, re: /^Giấy ra viện nội trú$/i, label: 'Giấy ra viện nội trú (ký trên PDF)', pdf: true, tab: 'Khác', only: 'noitru', roleSet: ['TK', 'GD', 'CD'] },
     BK_NGT: { kh: /^BANGKECHIPHI_KCB_6556$/i, re: /^BẢNG KÊ BHYT NGOẠI TRÚ/i, label: 'Bảng kê BHYT ngoại trú (ký trên PDF)', pdf: true, tab: 'Bảng kê', only: 'ngoaitru' },
     BK_NGT_K: { kh: /^BANGKECHIPHI_KCB_6556_KHONG_BHYT$/i, re: /^BẢNG KÊ KBHYT NGOẠI TRÚ/i, label: 'Bảng kê không BHYT ngoại trú (ký trên PDF)', pdf: true, tab: 'Bảng kê', only: 'ngoaitru' },
     // Phiếu điều trị: mỗi tờ điều trị chưa ký là 1 dòng "Phiếu theo dõi điều trị đơn nội trú (Phiếu: n - ...)"
@@ -57,7 +57,10 @@
   const PDF_ROLES = {
     ...BK_ROLES,
     TK: { label: 'Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'NGƯỜI HÀNH NGHỀ KHÁM BỆNH' },
-    GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ' }
+    GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ' },
+    // Con dấu đơn vị (vai trò "C1. CON DẤU", mẫu chữ ký là hình con dấu): cùng ô "Đại diện đơn vị", lệch sang trái
+    // 1/3 khung để dấu đè lên phần đầu chữ ký Giám đốc như đóng dấu trên giấy
+    CD: { label: 'Con dấu', optRe: /CON DẤU/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', shiftX: -0.35 }
   };
   // Vai trò cần ký của 1 loại phiếu PDF: Giấy ra viện (opts.groles: TK/GD) hoặc Bảng kê (opts.roles: NV/KT)
   const rolesOf = (c, opts) => CODES[c].roleSet
@@ -934,7 +937,7 @@
     const cv = pdfCanvas(page);
     const maxL = (cv ? cv.offsetWidth : pg.w * sc) - w.offsetWidth;
     const maxT = (cv ? cv.offsetHeight : pg.h * sc) - w.offsetHeight;
-    const left = Math.max(0, Math.min(maxL, Math.round((ref.x + ref.w / 2) * sc - w.offsetWidth / 2)));
+    const left = Math.max(0, Math.min(maxL, Math.round((ref.x + ref.w / 2) * sc - w.offsetWidth / 2 + (role.shiftX || 0) * w.offsetWidth)));
     const top = Math.max(0, Math.min(maxT, Math.round((pg.h - ref.y) * sc + 4)));
     return { left, top };
   }
@@ -957,7 +960,7 @@
     // Ô trạng thái của Bảng kê không đáng tin ("Đã ký" dù mới 1 vai trò ký) -> dựa vào dòng "<vai trò> đã ký" dưới tên phiếu.
     // Chỉ bỏ qua theo trạng thái khi "Đã ký" mà HIS không ghi vai trò nào.
     if (rowStatus(tr) === 'done' && !signed) return { code, result: 'skip', note: 'Đã ký từ trước' };
-    const ORDER = ['NV', 'KT', 'TK', 'GD']; // Nhân viên lập phiếu ký trước, Kế toán ký sau; Trưởng khoa trước Giám đốc
+    const ORDER = ['NV', 'KT', 'TK', 'GD', 'CD']; // Nhân viên lập phiếu ký trước, Kế toán ký sau; Trưởng khoa trước Giám đốc
     const todo = roleKeys.filter(k => !PDF_ROLES[k].optRe.test(signed)).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b));
     if (!todo.length) return { code, result: 'skip', note: `Đã ký (${signed.trim()})` };
     // Kế toán chỉ ký được khi Nhân viên lập phiếu đã ký (hoặc ký cùng lượt)
@@ -2486,7 +2489,7 @@
       const roles = Array.from(panel.querySelectorAll('.ksh-role:checked')).map(c => c.value);
       if (codes.some(isBk) && !roles.length) { alert('Chọn vai trò ký Bảng kê: Nhân viên lập phiếu và/hoặc Kế toán.'); return; }
       const groles = Array.from(panel.querySelectorAll('.ksh-grole:checked')).map(c => c.value);
-      if (codes.some(c => CODES[c].roleSet) && !groles.length) { alert('Chọn vai trò ký Giấy ra viện: Trưởng khoa và/hoặc Giám đốc.'); return; }
+      if (codes.some(c => CODES[c].roleSet) && !groles.length) { alert('Chọn vai trò ký Giấy ra viện: Trưởng khoa / Giám đốc / Con dấu.'); return; }
       const { tu, den } = readRange();
       let ngayTxt = '';
       if (codes.includes('PDT')) {
