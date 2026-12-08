@@ -993,7 +993,7 @@
   //  - giờ BĐ bị HIS đổi thành lúc ghi Kết quả -> BĐ = KT - thời lượng
   //  - cột Kết quả "Đã+thực hiện"; thiếu MÃ người làm (chỉ có tên); thiếu máy (sắc thuốc / máy cùng loại còn rảnh)
   //  - 1 người 2 ca chồng giờ (do lần xếp trước không thấy ca đã chốt) -> đổi 1 ca sang người cùng nhóm đang rảnh
-  function caCanSua(day, loc) {
+  function caCanSua(day, loc, khoa) {
     const mays = mayList(), off = new Set(cfg.off || []), truc = trucPid();
     const done = day.done.filter(d => !gioSai(d) && d.p);
     const ivP = new Map(), ivM = new Map();
@@ -1072,7 +1072,7 @@
       else e.ly.push('thiếu máy - không còn máy cùng loại rảnh');
     }
     const l = low(loc || '').trim();
-    return [...ent.values()].filter(e => !l || low(`${e.d.bn.TENBENHNHAN} ${e.d.ten}`).includes(l));
+    return [...ent.values()].filter(e => (!khoa || e.d.bn.TENKHOA === khoa) && (!l || low(`${e.d.bn.TENBENHNHAN} ${e.d.ten}`).includes(l)));
   }
   async function suaCaDaChot(day, list, log, onEach) {
     let ok = 0;
@@ -1563,7 +1563,7 @@
         log(`Ngày ${day.dmy}: ${day.items.length} dịch vụ chưa chốt, ${day.done.length} đã chốt (cả viện).`);
         const st = saiTenList(day);
         if (st.length) log(`⚠ ${st.length} ca đã chốt bị HIS ghi tên thủ thuật viên = user đăng nhập (${st.map(d => `${d.bn.TENBENHNHAN} · ${d.ten}`).join('; ')}) - bấm "Chốt" để lưu lại tên đúng.`);
-        const cs = caCanSua(day, '');
+        const cs = caCanSua(day, '', $('.ct-khoa').value);
         if (cs.length) {
           log(`⚠ ${cs.length} ca ĐÃ CHỐT cần sửa - bấm "Chốt" (không tick dịch vụ nào) để tự sửa; gõ tên BN vào ô Lọc để chỉ sửa BN đó:`);
           cs.forEach(e => log(`   · ${e.d.bn.TENBENHNHAN} · ${e.d.ten} (${hm(e.d.bd ?? 0)}): ${e.ly.join('; ')}${e.p !== e.d.p ? ` -> đổi sang ${shortName(e.p)}` : ''}`));
@@ -1774,7 +1774,7 @@
       // Ca ĐÃ CHỐT cần sửa (xem caCanSua) - chỉ khi KHÔNG tick dịch vụ nào để chốt (sửa xong mới Xếp lịch ca mới).
       // Có chữ trong ô "Lọc" thì chỉ sửa ca khớp.
       const loc = low($('.ct-find').value || '').trim();
-      const suaCa = list.length ? [] : caCanSua(day, loc);
+      const suaCa = list.length ? [] : caCanSua(day, loc, $('.ct-khoa').value);
       const saiTen = saiTenList(day).filter(d => !suaCa.some(e => e.d === d));
       if (!list.length && !saiTen.length && !suaCa.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
       if (list.some(x => x.bd == null)) { status('Có dịch vụ chưa xếp giờ - bấm "Xếp lịch" trước.'); return; }
