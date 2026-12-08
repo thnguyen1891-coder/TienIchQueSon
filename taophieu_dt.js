@@ -339,16 +339,19 @@
     const have = document.querySelectorAll(`#${gridId} tr.jqgrow`).length;
     if (have) { log(`    ${label}: phiếu mới đã có ${have} dòng -> không chép thêm (tránh trùng)`); return have; }
     // Chọn kho giống toa nguồn (VD Đông Y: mặc định KHO NỘI TRÚ -> HIS báo "không thêm được vào toa")
+    // kho.soft: kho cấu hình theo khoa - HIS không có kho đó thì giữ kho hiện tại, chỉ cảnh báo
     if (kho && kho.sel && kho.value) {
       const s = $id(kho.sel);
-      if (!s) throw new Error(`${label}: không thấy ô chọn kho`);
-      if (!Array.from(s.options).some(o => o.value === kho.value)) throw new Error(`${label}: ô chọn kho không có kho "${kho.name || kho.value}" của toa nguồn`);
-      if (s.value !== kho.value) {
+      const has = s && Array.from(s.options).some(o => o.value === kho.value);
+      if (!s && !kho.soft) throw new Error(`${label}: không thấy ô chọn kho`);
+      if (s && !has && !kho.soft) throw new Error(`${label}: ô chọn kho không có kho "${kho.name || kho.value}" của toa nguồn`);
+      if (!has) log(`    ${label}: ⚠ ô chọn kho không có kho "${kho.name || kho.value}" (cấu hình theo khoa) -> giữ kho hiện tại`);
+      else if (s.value !== kho.value) {
         s.value = kho.value;
         s.dispatchEvent(new Event('change', { bubbles: true }));
         await sleep(600);
       }
-      log(`    ${label}: kho ${s.options[s.selectedIndex].text.trim()}`);
+      if (s && s.selectedIndex >= 0) log(`    ${label}: kho ${s.options[s.selectedIndex].text.trim()}`);
     }
     btn.click();
     const load = await waitFor(() => (popup() && 'popup') || (shown($id('bt_loadtoacu_tc')) && 'dlg'), 8000, 150);
@@ -507,8 +510,11 @@
     // Lỗi chép toa: vẫn Lưu phần y lệnh + giờ lập rồi mới báo lỗi
     let toaErr = null;
     try {
-      if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', tsrc, 'Thuốc', log);
-      if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', tsrc, 'Vật tư y tế', log);
+      const kk = opts.kho || {};
+      if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', tsrc, 'Thuốc', log,
+        kk.thuoc ? { sel: 'tuthuoctoathuoc', value: kk.thuoc, name: kk.thuocTen, soft: true } : null);
+      if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', tsrc, 'Vật tư y tế', log,
+        kk.vattu ? { sel: 'tuthuoctoavattu', value: kk.vattu, name: kk.vattuTen, soft: true } : null);
       if (opts.dyBt) {
         if (!$id('load_btdy')) log('    Toa Đông Y: trang HIS không có nút Lấy bài thuốc -> bỏ qua');
         else await layBaiThuoc(opts.dyBt, opts.dyThang, opts.dyKho, log);
@@ -571,6 +577,9 @@
         log(`  Toa Đông Y: bài thuốc "${copy.dyBt.ten}" x ${copy.dyThang} thang${a ? ` (${a.length} vị)` : ''}`);
       }
       if (!useToa) return { st: 'dry', note: `Sẽ tạo phiếu ngày ${plan.join(', ')}` };
+      const k = copy.kho;
+      if (k && ((copy.thuoc && k.thuoc) || (copy.vattu && k.vattu)))
+        log(`  Kho (theo khoa): ${[copy.thuoc && k.thuoc && `thuốc ${k.thuocTen}`, copy.vattu && k.vattu && `vật tư ${k.vattuTen}`].filter(Boolean).join(', ')}`);
       // Danh sách phiếu có thể lấy thuốc (mới -> cũ) + phiếu tự động chọn
       const cands = [];
       for (const x of pdtRows().filter(r => parseDmy(r.ngay) < parseDmy(plan[0])).sort((a, b) => parseDmy(b.ngay) - parseDmy(a.ngay) || +b.stt - +a.stt)) {
@@ -638,7 +647,9 @@
           <option value="prev" title="Dùng toa cũ: chép toa Đông Y đúng kho + số thang của phiếu nguồn; phiếu nguồn không có thì bỏ qua">theo phiếu trước</option>
           <option value="bt" title="Lấy bài thuốc mẫu của BV: số lượng mỗi vị = lượng trong bài x số thang">theo bài thuốc</option></select>
           <span class="tp-btbox"><select class="tp-bt"><option value="">(đang tải...)</option></select>
-          x <input type="number" class="tp-thang" min="1" max="60" value="1"> thang, kho <select class="tp-dykho"></select></span></span></div></div>
+          x <input type="number" class="tp-thang" min="1" max="60" value="1"> thang, kho <select class="tp-dykho"></select></span></span></div>
+        <div class="tp-khorow" title="Kho chọn sẵn trên HIS trước khi Dùng toa cũ, lưu riêng cho từng khoa (theo ô Khoa đang chọn trên HIS).\nĐổi khoa trên HIS để cấu hình khoa khác. &quot;Mặc định HIS&quot; = không đổi kho.">Kho <b class="tp-khoten"></b>: thuốc <select class="tp-khoth"></select>
+          vật tư <select class="tp-khovt"></select></div></div>
       <div class="tp-bar"><label><input type="checkbox" class="tp-all"> Chọn tất cả</label>
         <label title="Ẩn BN có phiếu điều trị gần nhất do bác sĩ khác lập; khi chạy cũng kiểm tra lại và bỏ qua BN đó"><input type="checkbox" class="tp-mine" checked> Chỉ BN của tôi</label><span class="tp-count"></span><button type="button" class="tp-reload">↻ Tải lại DS</button></div>
       <div class="tp-list"></div>
@@ -702,6 +713,42 @@
     $('.tp-bt').addEventListener('change', () => { btTip(); dySave(); });
     $('.tp-thang').addEventListener('change', dySave);
     $('.tp-dykho').addEventListener('change', dySave);
+
+    // ---- Kho theo khoa: kho thuốc / vật tư chọn trên HIS trước khi Dùng toa cũ (lưu theo mã khoa) ----
+    const KHO_KEY = 'taoPdtKhoTheoKhoa';
+    let khoMap = {};
+    const curKhoa = () => { const s = $id('danhmuc_phongban'); return { id: (s && s.value) || '', ten: (s && s.selectedOptions[0] && s.selectedOptions[0].text.trim()) || '' }; };
+    const khoOpts = id => { const s = $id(id); return s ? Array.from(s.options).map(o => ({ v: o.value, t: o.text.trim() })) : []; };
+    const fillKhoSel = (cls, hisId, want, wantTen) => {
+      const ks = khoOpts(hisId);
+      // Kho đã lưu nhưng HIS hiện không có (VD đổi tài khoản) -> vẫn giữ trong danh sách, ghi chú "không có"
+      if (want && !ks.some(k => k.v === want)) ks.push({ v: want, t: `${wantTen || want} (HIS không có)` });
+      $(cls).innerHTML = '<option value="">Mặc định HIS</option>' +
+        ks.map(k => `<option value="${esc(k.v)}"${k.v === want ? ' selected' : ''}>${esc(k.t)}</option>`).join('');
+    };
+    const fillKho = () => {
+      const k = curKhoa();
+      const c = khoMap[k.id] || {};
+      $('.tp-khoten').textContent = k.ten ? k.ten.replace(/^Khoa\s+/i, '') : '(chưa chọn khoa)';
+      fillKhoSel('.tp-khoth', 'tuthuoctoathuoc', c.thuoc || '', c.thuocTen);
+      fillKhoSel('.tp-khovt', 'tuthuoctoavattu', c.vattu || '', c.vattuTen);
+      const n = Object.keys(khoMap).filter(x => khoMap[x] && (khoMap[x].thuoc || khoMap[x].vattu)).length;
+      $('.tp-khorow').dataset.n = n ? `${n} khoa đã cấu hình` : '';
+    };
+    const khoSave = () => {
+      const k = curKhoa();
+      if (!k.id) return;
+      const txt = cls => { const o = $(cls).selectedOptions[0]; return o && o.value ? o.text.replace(/ \(HIS không có\)$/, '').trim() : ''; };
+      const v = { ten: k.ten, thuoc: $('.tp-khoth').value, thuocTen: txt('.tp-khoth'), vattu: $('.tp-khovt').value, vattuTen: txt('.tp-khovt') };
+      if (v.thuoc || v.vattu) khoMap[k.id] = v; else delete khoMap[k.id];
+      try { chrome.storage.local.set({ [KHO_KEY]: khoMap }); } catch (_) {}
+      fillKho();
+    };
+    const khoFor = () => { const c = khoMap[curKhoa().id]; return c && (c.thuoc || c.vattu) ? c : null; };
+    try { chrome.storage.local.get(KHO_KEY, r => { khoMap = (r && r[KHO_KEY]) || {}; fillKho(); }); } catch (_) {}
+    $('.tp-khoth').addEventListener('change', khoSave);
+    $('.tp-khovt').addEventListener('change', khoSave);
+    $id('danhmuc_phongban')?.addEventListener('change', () => fillKho());
 
     let patients = [];
     const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -803,7 +850,7 @@
     launch.addEventListener('click', () => {
       const open = panel.style.display === 'flex';
       panel.style.display = open ? 'none' : 'flex';
-      if (!open && !running) { render(); fillDy(); }
+      if (!open && !running) { render(); fillDy(); fillKho(); }
     });
     $('.tp-x').addEventListener('click', () => { panel.style.display = 'none'; });
     $('.tp-reload').addEventListener('click', render);
@@ -823,7 +870,7 @@
       const n = +$('.tp-n').value || 1;
       const maxD = $('.tp-max').value ? new Date($('.tp-max').value + 'T00:00:00') : null;
       const dySrc = $('.tp-dy').checked ? $('.tp-dysrc').value : 'off';
-      const copy = { ylenh: $('.tp-yl').checked, thuoc: $('.tp-th').checked, vattu: $('.tp-vt').checked, dongy: dySrc === 'prev', onlyMine: $('.tp-mine').checked };
+      const copy = { ylenh: $('.tp-yl').checked, thuoc: $('.tp-th').checked, vattu: $('.tp-vt').checked, dongy: dySrc === 'prev', onlyMine: $('.tp-mine').checked, kho: khoFor() };
       if (dySrc === 'bt') {
         const o = $('.tp-bt').selectedOptions[0];
         const thang = parseInt($('.tp-thang').value, 10);
@@ -834,7 +881,9 @@
         copy.dyKho = $('.tp-dykho').value;
       }
       const copyTxt = [copy.ylenh && 'y lệnh + giờ lập', copy.thuoc && 'toa thuốc', copy.vattu && 'vật tư y tế', copy.dongy && 'toa Đông Y',
-        copy.dyBt && `bài thuốc "${copy.dyBt.ten}" x ${copy.dyThang} thang`].filter(Boolean).join(', ');
+        copy.dyBt && `bài thuốc "${copy.dyBt.ten}" x ${copy.dyThang} thang`].filter(Boolean).join(', ') +
+        (copy.kho && ((copy.thuoc && copy.kho.thuoc) || (copy.vattu && copy.kho.vattu))
+          ? ` (kho: ${[copy.thuoc && copy.kho.thuoc && `thuốc ${copy.kho.thuocTen}`, copy.vattu && copy.kho.vattu && `vật tư ${copy.kho.vattuTen}`].filter(Boolean).join(', ')})` : '');
       const anyToa = copy.thuoc || copy.vattu || copy.dongy || !!copy.dyBt;
       // Bấm 2 lần để xác nhận (không dùng hộp confirm của trình duyệt)
       if (!dry && (!armed || Date.now() - armed > 10000)) {
@@ -900,6 +949,9 @@
     #bhyt-tpdt-panel .tp-dyrow { line-height: 1.9; }
     #bhyt-tpdt-panel .tp-dyrow select { font: 12px Arial; max-width: 150px; }
     #bhyt-tpdt-panel .tp-thang { width: 42px; font: 12px Arial; }
+    #bhyt-tpdt-panel .tp-khorow { line-height: 1.9; }
+    #bhyt-tpdt-panel .tp-khorow select { font: 12px Arial; max-width: 140px; }
+    #bhyt-tpdt-panel .tp-khorow::after { content: attr(data-n); margin-left: 6px; color: #888; font-size: 11px; }
     #bhyt-tpdt-panel .tp-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #f6f0fa; }
     #bhyt-tpdt-panel .tp-count { flex: 1; color: #555; }
     #bhyt-tpdt-panel .tp-list { flex-shrink: 1; overflow: auto; max-height: 38vh; min-height: 80px; padding: 4px 10px; border-bottom: 1px solid #ddd; }
