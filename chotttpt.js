@@ -891,6 +891,8 @@
       // HIS nạp trình tự cũ vào ô soạn thảo chậm -> chờ; vẫn trống thì tự điền lại (nếu không, Lưu sẽ XÓA trình tự)
       const coTT = async () => { try { return plainLen((await mainCall('getTrinhTu')).html) > 0; } catch (_) { return false; } };
       let co = false;
+      // HIS chưa lưu trình tự: ô soạn thảo có thể còn nội dung dịch vụ khác -> điền mẫu luôn
+      if (!plainLen(kq0 && kq0.TRINHTU_TT_PT)) { try { await mainCall('setTrinhTu', { html: trinh }); } catch (_) {} await sleep(600); }
       for (let k = 0; k < 6 && !(co = await coTT()); k++) await sleep(500);
       for (let k = 0; k < 3 && !co; k++) {
         try { await mainCall('setTrinhTu', { html: trinh }); } catch (_) {}
@@ -1013,6 +1015,9 @@
       if (gioSai(d)) { const e = get(d); e.ly.push(`giờ đã lưu ${gioTxt(d)}`); e.bd = ktOk(d) && r && r.dur ? d.kt - r.dur : null; }
       if (kqLoi(d)) get(d).ly.push(`cột Kết quả "${d.kqDv}"`);
       if (d.thieuMa) get(d).ly.push(`HIS chỉ lưu tên "${tenLuu(d.kq)}", thiếu mã người làm`);
+      // ô "Trình tự thủ thuật phẫu thuật" trống trên HIS + có mẫu -> điền mẫu
+      const mau = cfg.dienTrinhTu !== false && mauCache[d.madv];
+      if (d.kq && mau && plainLen(mau.html) && !plainLen(d.kq.TRINHTU_TT_PT)) { const e = get(d); e.tt = mau.html; e.ly.push('thiếu trình tự thủ thuật -> điền mẫu'); }
     }
     // 1 người 2 ca chồng giờ
     for (const [p, list] of ivP) {
@@ -1088,14 +1093,14 @@
       onEach && onEach(k);
       const d = e.d;
       log(`🔧 ${d.bn.TENBENHNHAN} · ${d.ten}: ${e.ly.join('; ')}`);
-      const doi = e.p !== d.p || e.may !== d.may || e.bd !== d.bd || e.kt !== d.kt || kqLoi(d) || d.thieuMa;
+      const doi = e.p !== d.p || e.may !== d.may || e.bd !== d.bd || e.kt !== d.kt || kqLoi(d) || d.thieuMa || !!e.tt;
       if (e.bd == null || e.bd < 0 || !e.p || !doi) {
         log('  ⚠ Không tự sửa được - đổi tay (Hủy đã chốt ca này rồi Xếp lịch + Chốt lại)'); continue;
       }
       const tenTtv = staffName(e.p);
       if (kqLoi(d)) await ghiDaThucHien(d, log).catch(err => log('  ⚠ Cột Kết quả: ' + err.message));
       const x = { j: d, p: e.p, may: e.may, bd: e.bd, kt: e.kt };
-      const want = { tenTtv, mau: '', daFirst: true };
+      const want = { tenTtv, mau: e.tt || '', daFirst: true };
       const mayTen = (mayList().find(m => m.id === e.may) || {}).ten;
       log(`  -> lưu lại ${day.dmy} ${hm(e.bd)}-${hm(e.kt)} · ${tenTtv}${mayTen ? ' · ' + mayTen : ''}`);
       for (let lan = 1; lan <= 2; lan++) {
