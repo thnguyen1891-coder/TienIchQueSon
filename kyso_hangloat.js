@@ -1128,6 +1128,8 @@
   };
   const pdtSoPhieu = tr => cellText(tr, 'SO_PHIEU_DIEU_TRI') || cellText(tr, 'SO_PHIEU');
   const pdtRows = ks => findDocRows(ks).filter(tr => CODES.PDT.kh.test(cellText(tr, 'KY_HIEU_PHIEU')));
+  // Chưa ký, hoặc "Đã cập nhật" mà không còn nút Hủy ký (đã bị hủy ký) -> cần ký (lại)
+  const pdtTodo = tr => { const s = rowStatus(tr); return s === 'todo' || (s === 'partial' && !tr.querySelector('[data-type="btn-huy-ky-so"]')); };
 
   // days: các ngày cần ký ("dd/mm/yyyy", tăng dần) - chỉ ký phiếu có NGÀY TẠO nằm trong các ngày này, ký từ ngày cũ tới mới
   async function signPhieuDieuTri(ctx, days, dryRun) {
@@ -1142,11 +1144,11 @@
       await waitGridStable(ctx);
       const rows = pdtRows(currentKySoFor(ctx) || ks);
       if (otherDays === null) {
-        otherDays = rows.filter(tr => !want.has(dayOf(tr)) && rowStatus(tr) === 'todo')
+        otherDays = rows.filter(tr => !want.has(dayOf(tr)) && pdtTodo(tr))
           .map(tr => `${pdtSoPhieu(tr)} (${cellText(tr, 'NGAY_TAO_PHIEU')})`);
         if (otherDays.length) ctx.log(`  PĐT: bỏ qua phiếu ngoài ngày ${rangeTxt}: ${otherDays.join(', ')}`);
       }
-      const tr = rows.filter(r => want.has(dayOf(r)) && rowStatus(r) === 'todo' && !tried.has(pdtSoPhieu(r)))
+      const tr = rows.filter(r => want.has(dayOf(r)) && pdtTodo(r) && !tried.has(pdtSoPhieu(r)))
         .sort((a, b) => dmyKey(dayOf(a)) - dmyKey(dayOf(b)))[0];
       if (!tr) { finished = true; break; }
       const so = pdtSoPhieu(tr), ngay = dayOf(tr);
@@ -1795,6 +1797,40 @@
   const isDoneResult = r => !!r && !r.dry && (r.result === 'ok' || r.nodata || /^(Không có phiếu|Đã ký)/i.test(r.note || ''));
   const pendingItems = (p, codes, opts) => { const d = loadDone()[patKey(p)] || {}; return itemsFor(codes, opts).filter(it => !d[it]); };
 
+  // Bạn HỦY KÝ trên HIS (nút "Hủy ký" trong cửa sổ Ký số) -> xóa ghi nhớ "đã ký xong" của BN đang mở,
+  // để lượt sau tiện ích mở lại hồ sơ và ký lại vị trí bị hủy (không thì báo "đã ký xong ở lượt trước").
+  // So theo HỌ TÊN có trong cửa sổ Ký số (trùng tên thì xóa cả 2 - chỉ làm lượt sau kiểm tra lại, vô hại).
+  function forgetDoneIn(text) {
+    const t = normName(text);
+    if (!t) return [];
+    const all = loadDone(), gone = [];
+    for (const k of Object.keys(all)) {
+      const name = k.split('|')[2];
+      if (name && t.includes(name)) { delete all[k]; gone.push(name); }
+    }
+    if (gone.length) saveDone(all);
+    return [...new Set(gone)];
+  }
+  const huyWatched = new WeakSet();
+  function watchHuyKy() {
+    for (const doc of allDocs()) {
+      if (huyWatched.has(doc)) continue;
+      huyWatched.add(doc);
+      doc.addEventListener('click', e => {
+        const el = e.target && e.target.closest ? e.target : e.target && e.target.parentElement;
+        const b = el && el.closest('[data-type="btn-huy-ky-so"]');
+        if (!b) return;
+        const ks = findKySoScope();
+        const gone = forgetDoneIn(ks ? ks.scope.textContent : (b.closest('table') || doc.body).textContent);
+        if (!gone.length) return;
+        const st = document.querySelector('#bhyt-ksh-panel .ksh-status, .ksh-status');
+        if (st && !running) st.textContent = `Hủy ký: đã xóa ghi nhớ "đã ký xong" của ${gone.join(', ')} -> lượt sau sẽ kiểm tra và ký lại.`;
+      }, true);
+    }
+  }
+  watchHuyKy();
+  setInterval(watchHuyKy, 3000);
+
   // Ghi nhận kết quả 1 BN: đánh dấu vị trí xong, trả về danh sách vị trí CHƯA ký (kèm lý do)
   function recordPatient(p, codes, opts, rs, ctxInfo) {
     const all = loadDone();
@@ -2205,7 +2241,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.1)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.2)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
