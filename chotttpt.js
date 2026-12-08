@@ -170,7 +170,14 @@
     ver: 2
   };
   let cfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
-  const saveCfg = () => { try { chrome.storage.local.set({ [CFG_KEY]: cfg }); } catch (_) {} };
+  const saveCfg = () => {
+    try {
+      chrome.storage.local.set({ [CFG_KEY]: cfg }, () => {
+        const er = chrome.runtime.lastError;
+        if (er) { const s = document.querySelector('.ct-status'); if (s) s.textContent = '⚠ Không lưu được cấu hình: ' + er.message; }
+      });
+    } catch (e) { const s = document.querySelector('.ct-status'); if (s) s.textContent = '⚠ Không lưu được cấu hình: ' + e.message; }
+  };
   const loadCfg = () => new Promise(res => {
     try {
       chrome.storage.local.get(CFG_KEY, r => {
