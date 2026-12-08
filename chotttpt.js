@@ -1575,6 +1575,11 @@
             log(`Giờ y lệnh của ${docs.length} bác sĩ (lập tờ ĐT + chỉ định CLS, BN nội trú của khoa): ${nyl} lần - không xếp thủ thuật đè lên.`);
           } catch (e) { log('⚠ Không đọc được giờ y lệnh của bác sĩ: ' + e.message); }
         }
+        // Nhóm người làm trống (lần đầu / cấu hình mất) -> tự học từ các ngày gần nhất có ca đã chốt (thiếu ngày thì lùi tiếp, tối đa 10 ngày)
+        if (!cfg.groups.some(g => g.staff.length)) {
+          try { log('📚 Nhóm người làm đang trống - tự học từ các ca đã chốt gần đây...'); const n = await learn(null, log); log(`✅ Đã học từ ${n} ngày - kiểm tra nhóm người làm và chọn người trực.`); }
+          catch (e) { log('⚠ Tự học từ lịch sử: ' + e.message); }
+        }
         plan = day.items.map(j => ({ j, rule: ruleOf(j.ten), p: '', may: j.mayHis, bd: null, kt: null, ck: false }));
         const kh = new Set([...day.items, ...day.done].map(j => j.bn.TENKHOA).filter(Boolean));
         const cur = $('.ct-khoa').value || khoaSaved || ([...kh].find(k => /y học cổ truyền/i.test(k)) || '');
