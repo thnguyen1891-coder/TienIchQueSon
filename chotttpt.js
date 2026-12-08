@@ -98,6 +98,15 @@
   const staffOf = id => (staffAll || []).find(s => s.id === String(id));
   const isActive = id => !staffAll || !!staffOf(id)?.on;
   const staffName = id => staffOf(id)?.ten || String(id || '');
+  // Mã nhân viên theo tên lưu trên HIS ("KTVVLTL. Nguyễn Thị Tú Yên" hoặc "Nguyễn Thị Tú Yên"); không chắc -> ''
+  const boCd = s => String(s || '').replace(/^[^.]*\.\s*/, '').normalize('NFC').replace(/\s+/g, ' ').trim().toUpperCase();
+  const idTheoTen = ten => {
+    const k = boCd(ten);
+    if (!k) return '';
+    const hit = (staffAll || []).filter(s => boCd(s.ten) === k || boCd(s.ten0) === k);
+    const on = hit.filter(s => s.on);
+    return (on.length === 1 ? on[0] : hit.length === 1 ? hit[0] : null)?.id || '';
+  };
   const shortName = id => { const t = staffName(id).replace(/^[^.]*\.\s*/, '').trim().split(/\s+/); return t.slice(-2).join(' '); };
 
   // ---- Máy: lấy từ ô "Máy TPTT" của trang; công suất theo MÃ máy (2 máy HIS trùng mã = 1 máy trên XML) ----
@@ -233,12 +242,15 @@
           if (seen.has(key)) continue;
           seen.add(key);
           const base = { bn: r, madv: String(d.MA_DV), ten: d.TEN_DV || d.TEN_DV_HT || '', cd: relMin(d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH, dmy), cdTxt: d.NGAY_GIO_CHI_DINH || r.NGAY_CHI_DINH || '', mayHis: String(d.STT_MAMAY || 0), kqDv: String(d.KET_QUA || '').trim() };
-          // Đã chốt = đã lưu giờ KT (cột KET_QUA của dịch vụ không phải lúc nào cũng có chữ "đã thực hiện")
+          // Đã chốt = đã lưu giờ KT. LUÔN đọc kết quả: phiếu chưa "Lưu thông tin" vẫn nằm ở DS chưa thực hiện và cột
+          // KET_QUA có thể trống dù dịch vụ đã chốt -> trước đây bị coi là CHƯA chốt, xếp BN mới đè giờ người/máy của ca đó
           let kq = null;
-          if (da || String(d.KET_QUA || '').trim()) { try { kq = await ketQua(r, d.MA_DV); } catch (_) {} }
+          try { kq = await ketQua(r, d.MA_DV); } catch (_) {}
           if (kq && kq.NGAYPTTT_KT1 && kq.GIOPTTT_KT1) {
             const bd = relMin(`${kq.NGAYPTTT_1} ${kq.GIOPTTT_1}`, dmy), kt = relMin(`${kq.NGAYPTTT_KT1} ${kq.GIOPTTT_KT1}`, dmy);
-            done.push(Object.assign(base, { p: kq.MA_BS_PTTP ? String(kq.MA_BS_PTTP) : '', may: String(kq.STT_MAMAY || d.STT_MAMAY || 0), bd, kt, kq }));
+            // HIS đôi khi lưu TÊN thủ thuật viên nhưng để trống MÃ -> lấy mã theo tên (không thì không biết người đó đang bận)
+            const ma = kq.MA_BS_PTTP ? String(kq.MA_BS_PTTP) : idTheoTen(tenLuu(kq));
+            done.push(Object.assign(base, { p: ma, thieuMa: !kq.MA_BS_PTTP && !!ma, may: String(kq.STT_MAMAY || d.STT_MAMAY || 0), bd, kt, kq }));
           } else items.push(base);
         }
         onProg && onProg(++n, jobs.length);
@@ -977,24 +989,115 @@
   const ktOk = d => d.kt != null && d.kt > 0 && d.kt <= 1440;
   // Sửa ca đã chốt: cột Kết quả "Đã+thực hiện" -> "Đã thực hiện"; giờ BĐ bị HIS đổi thành lúc ghi Kết quả
   // -> giờ BĐ = giờ KT (vẫn đúng) - thời lượng dịch vụ; lưu lại giờ + tên, kiểm tra lại
+  // Danh sách ca ĐÃ CHỐT cần sửa + cách sửa: { d, ly: [lý do], p, may, bd }
+  //  - giờ BĐ bị HIS đổi thành lúc ghi Kết quả -> BĐ = KT - thời lượng
+  //  - cột Kết quả "Đã+thực hiện"; thiếu MÃ người làm (chỉ có tên); thiếu máy (sắc thuốc / máy cùng loại còn rảnh)
+  //  - 1 người 2 ca chồng giờ (do lần xếp trước không thấy ca đã chốt) -> đổi 1 ca sang người cùng nhóm đang rảnh
+  function caCanSua(day, loc) {
+    const mays = mayList(), off = new Set(cfg.off || []), truc = trucPid();
+    const done = day.done.filter(d => !gioSai(d) && d.p);
+    const ivP = new Map(), ivM = new Map();
+    const addIv = (map, k, iv) => { if (!k) return; if (!map.has(k)) map.set(k, []); map.get(k).push(iv); };
+    for (const d of done) {
+      const r = ruleOf(d.ten);
+      if (!(r && r.chung)) addIv(ivP, d.p, [d.bd, d.kt + (r ? r.nghi || 0 : 0), d]);
+      const m = mays.find(m => m.id === d.may); if (m) addIv(ivM, m.code, [d.bd, d.kt, d]);
+    }
+    const ent = new Map();
+    const get = d => { if (!ent.has(d)) ent.set(d, { d, ly: [], p: d.p, may: d.may, bd: d.bd, kt: d.kt }); return ent.get(d); };
+    for (const d of day.done) {
+      const r = ruleOf(d.ten);
+      if (gioSai(d)) { const e = get(d); e.ly.push(`giờ đã lưu ${gioTxt(d)}`); e.bd = ktOk(d) && r && r.dur ? d.kt - r.dur : null; }
+      if (kqLoi(d)) get(d).ly.push(`cột Kết quả "${d.kqDv}"`);
+      if (d.thieuMa) get(d).ly.push(`HIS chỉ lưu tên "${tenLuu(d.kq)}", thiếu mã người làm`);
+    }
+    // 1 người 2 ca chồng giờ
+    for (const [p, list] of ivP) {
+      list.sort((a, b) => a[0] - b[0]);
+      for (let i = 0; i < list.length; i++) for (let k = i + 1; k < list.length; k++) {
+        const A = list[i][2], B = list[k][2];
+        if (!(A.bd < B.kt && B.bd < A.kt)) continue;
+        const ea = ent.get(A), eb = ent.get(B);
+        if ((ea && ea.p !== p) || (eb && eb.p !== p)) continue; // đã đổi 1 ca của cặp này
+        const r = ruleOf(B.ten) || ruleOf(A.ten);
+        const fav = Object.values(cfg.mayCuaNguoi[p] || {});
+        // đổi ca KHÔNG nằm ở máy quen của người này (thường là ca bị xếp đè); bằng nhau -> ca chỉ định sau
+        const v = !fav.includes(B.may) && fav.includes(A.may) ? B : !fav.includes(A.may) && fav.includes(B.may) ? A : (B.cd ?? 0) >= (A.cd ?? 0) ? B : A;
+        const rv = ruleOf(v.ten) || r;
+        const g = rv && groupOf(rv.group);
+        const free = id => !clash(ivP.get(id), v.bd, v.kt + (rv ? rv.nghi || 0 : 0)) && ylJump(day.yl, id, v.bd, v.kt, v.bn.STT_BENHAN) == null
+          && !((toMin((cfg.tuGio || {})[id]) ?? -1e9) > v.bd);
+        const alt = ((g && g.staff) || []).filter(id => id !== p && id !== truc && !off.has(id) && isActive(id) && free(id))
+          .sort((a, b) => (ivP.get(a) || []).length - (ivP.get(b) || []).length)[0];
+        const e = get(v);
+        if (alt) {
+          e.ly.push(`${shortName(p)} trùng giờ với ${(v === A ? B : A).bn.TENBENHNHAN}`);
+          e.p = alt;
+          ivP.set(p, (ivP.get(p) || []).filter(iv => iv[2] !== v));
+          addIv(ivP, alt, [v.bd, v.kt + (rv ? rv.nghi || 0 : 0), v]);
+        } else e.ly.push(`${shortName(p)} trùng giờ với ${(v === A ? B : A).bn.TENBENHNHAN} - không còn ai cùng nhóm rảnh lúc ${hm(v.bd)}`);
+      }
+    }
+    // cùng BN: mốc BĐ/KT trùng phút (R-DUP-DVKT-001) -> lùi ca KHÔNG phải sắc thuốc 1-5 phút (vẫn sau giờ chỉ định, người/máy rảnh)
+    const byBn = new Map();
+    for (const d of done) addIv(byBn, d.bn.MABENHNHAN, d);
+    for (const list of byBn.values()) for (const d of list) {
+      const r = ruleOf(d.ten);
+      if (!r || r.chung) continue;
+      const e0 = ent.get(d), bd0 = e0 && e0.bd != null ? e0.bd : d.bd, dur = d.kt - d.bd;
+      const marks = o => { const eo = ent.get(o), b = eo && eo.bd != null ? eo.bd : o.bd; return [b, b + (o.kt - o.bd)].map(Math.floor); };
+      const hit = b => list.some(o => o !== d && marks(o).some(m => m === Math.floor(b) || m === Math.floor(b + dur)));
+      if (!hit(bd0)) continue;
+      const p = (e0 && e0.p) || d.p, m = mays.find(m => m.id === ((e0 && e0.may) || d.may));
+      const ok = b => b > (d.cd ?? -1e9) && !hit(b)
+        && !clash((ivP.get(p) || []).filter(iv => iv[2] !== d), b, b + dur + (r.nghi || 0))
+        && (!m || mayFree((ivM.get(m.code) || []).filter(iv => iv[2] !== d), b, b + dur, m.cap) == null);
+      const b = [-1, 1, -2, 2, -3, 3, -5, 5].map(s => bd0 + s).find(ok);
+      const e = get(d);
+      if (b != null) { e.ly.push(`BN trùng phút BĐ/KT với dịch vụ khác -> ${hm(b)}-${hm(b + dur)}`); e.bd = b; e.kt = b + dur; }
+      else e.ly.push('BN trùng phút BĐ/KT với dịch vụ khác - không tự lùi được');
+    }
+    // thiếu máy
+    for (const d of done) {
+      const r = ruleOf(d.ten);
+      if (!r || !(r.may || []).length || (d.may && d.may !== '0')) continue;
+      const e0 = ent.get(d);
+      const p = (e0 && e0.p) || d.p;
+      const fav = cfg.mayCuaNguoi[p] || {};
+      const cand = mays.filter(m => r.may.includes(m.type)).sort((a, b) => (r.may.some(t => fav[t] === b.id) ? 1 : 0) - (r.may.some(t => fav[t] === a.id) ? 1 : 0));
+      if (!cand.length) continue;
+      const m = r.chung ? cand[0] : cand.find(m => mayFree(ivM.get(m.code), d.bd, d.kt, m.cap) == null);
+      const e = get(d);
+      if (m) { e.may = m.id; e.ly.push(`thiếu máy -> ${m.ten}`); if (!r.chung) addIv(ivM, m.code, [d.bd, d.kt, d]); }
+      else e.ly.push('thiếu máy - không còn máy cùng loại rảnh');
+    }
+    const l = low(loc || '').trim();
+    return [...ent.values()].filter(e => !l || low(`${e.d.bn.TENBENHNHAN} ${e.d.ten}`).includes(l));
+  }
   async function suaCaDaChot(day, list, log, onEach) {
     let ok = 0;
-    for (const [k, d] of list.entries()) {
+    for (const [k, e] of list.entries()) {
       if (stop) break;
       onEach && onEach(k);
-      const rule = ruleOf(d.ten);
-      const bd = !gioSai(d) ? d.bd : (ktOk(d) && rule && rule.dur ? d.kt - rule.dur : null);
-      log(`🔧 ${d.bn.TENBENHNHAN} · ${d.ten}: ${[kqLoi(d) ? `cột Kết quả "${d.kqDv}"` : '', gioSai(d) ? `giờ đã lưu ${gioTxt(d)}` : ''].filter(Boolean).join(', ')}`);
-      if (bd == null || bd < 0 || !d.p) { log('  ⚠ Không biết giờ/người làm đúng - bấm "Hủy đã chốt" ca này rồi chốt lại'); continue; }
-      const tenTtv = staffName(d.p);
-      if (kqLoi(d)) await ghiDaThucHien(d, log).catch(e => log('  ⚠ Cột Kết quả: ' + e.message));
-      const x = { j: d, p: d.p, may: d.may, bd, kt: d.kt };
+      const d = e.d;
+      log(`🔧 ${d.bn.TENBENHNHAN} · ${d.ten}: ${e.ly.join('; ')}`);
+      const doi = e.p !== d.p || e.may !== d.may || e.bd !== d.bd || e.kt !== d.kt || kqLoi(d) || d.thieuMa;
+      if (e.bd == null || e.bd < 0 || !e.p || !doi) {
+        log('  ⚠ Không tự sửa được - đổi tay (Hủy đã chốt ca này rồi Xếp lịch + Chốt lại)'); continue;
+      }
+      const tenTtv = staffName(e.p);
+      if (kqLoi(d)) await ghiDaThucHien(d, log).catch(err => log('  ⚠ Cột Kết quả: ' + err.message));
+      const x = { j: d, p: e.p, may: e.may, bd: e.bd, kt: e.kt };
       const want = { tenTtv, mau: '', daFirst: true };
-      log(`  -> lưu lại ${day.dmy} ${hm(bd)}-${hm(d.kt)} · ${tenTtv}`);
+      const mayTen = (mayList().find(m => m.id === e.may) || {}).ten;
+      log(`  -> lưu lại ${day.dmy} ${hm(e.bd)}-${hm(e.kt)} · ${tenTtv}${mayTen ? ' · ' + mayTen : ''}`);
       for (let lan = 1; lan <= 2; lan++) {
-        try { await suaKq(x, day.dmy, want, log); } catch (e) { log(`  ⚠ Lưu lại lỗi: ${e.message}`); }
+        try { await suaKq(x, day.dmy, want, log); } catch (err) { log(`  ⚠ Lưu lại lỗi: ${err.message}`); }
         const sai = await kiemTraKq(x, want, day.dmy);
-        if (!sai.length) { ok++; d.bd = bd; d.kqDv = KQ_TEXT; d.kq = await ketQua(d.bn, d.madv).catch(() => d.kq); log('  ✔ Đã sửa, kiểm tra lại đúng'); break; }
+        if (!sai.length) {
+          ok++; Object.assign(d, { p: e.p, may: e.may, bd: e.bd, kt: e.kt, kqDv: KQ_TEXT, thieuMa: false });
+          d.kq = await ketQua(d.bn, d.madv).catch(() => d.kq); log('  ✔ Đã sửa, kiểm tra lại đúng'); break;
+        }
         log(`  ⚠ Kiểm tra lại còn sai: ${sai.join('; ')}${lan < 2 ? ' -> thử lại' : ' - kiểm tra tay'}`);
       }
     }
@@ -1460,10 +1563,11 @@
         log(`Ngày ${day.dmy}: ${day.items.length} dịch vụ chưa chốt, ${day.done.length} đã chốt (cả viện).`);
         const st = saiTenList(day);
         if (st.length) log(`⚠ ${st.length} ca đã chốt bị HIS ghi tên thủ thuật viên = user đăng nhập (${st.map(d => `${d.bn.TENBENHNHAN} · ${d.ten}`).join('; ')}) - bấm "Chốt" để lưu lại tên đúng.`);
-        const gs = day.done.filter(gioSai);
-        if (gs.length) log(`⚠ ${gs.length} ca đã chốt có ngày/giờ lưu sai, không thuộc ngày ${day.dmy}: ${gs.map(d => `${d.bn.TENBENHNHAN} · ${d.ten} (${gioTxt(d)})`).join('; ')} - bấm "Chốt" để tự sửa (giờ BĐ = giờ KT - thời lượng).`);
-        const kl = day.done.filter(d => kqLoi(d) && !gioSai(d));
-        if (kl.length) log(`⚠ ${kl.length} ca đã chốt có cột Kết quả "Đã+thực hiện" - bấm "Chốt" để tự sửa.`);
+        const cs = caCanSua(day, '');
+        if (cs.length) {
+          log(`⚠ ${cs.length} ca ĐÃ CHỐT cần sửa - bấm "Chốt" (không tick dịch vụ nào) để tự sửa; gõ tên BN vào ô Lọc để chỉ sửa BN đó:`);
+          cs.forEach(e => log(`   · ${e.d.bn.TENBENHNHAN} · ${e.d.ten} (${hm(e.d.bd ?? 0)}): ${e.ly.join('; ')}${e.p !== e.d.p ? ` -> đổi sang ${shortName(e.p)}` : ''}`));
+        }
         if (ev instanceof Event) notify(`Tải DS ngày ${day.dmy} xong: ${day.items.length} chưa chốt, ${day.done.length} đã chốt`);
         if (isWeekend(iso)) log('⚠ Thứ 7/Chủ nhật: theo lịch sử, khoa chỉ sắc thuốc, không làm thủ thuật - các thủ thuật xếp hôm nay sẽ có cảnh báo.');
         renderStaff();
@@ -1667,11 +1771,11 @@
     $('.ct-go').addEventListener('click', async () => {
       if (running || !day) { if (!day) status('Bấm "Tải DS" trước.'); return; }
       const list = plan.filter(x => x.ck);
-      // Ca đã chốt cần sửa (bản 2.4.51-2.4.53): cột Kết quả "Đã+thực hiện" và/hoặc giờ BĐ bị HIS đổi thành lúc ghi Kết quả.
+      // Ca ĐÃ CHỐT cần sửa (xem caCanSua) - chỉ khi KHÔNG tick dịch vụ nào để chốt (sửa xong mới Xếp lịch ca mới).
       // Có chữ trong ô "Lọc" thì chỉ sửa ca khớp.
       const loc = low($('.ct-find').value || '').trim();
-      const suaCa = day.done.filter(d => (kqLoi(d) || gioSai(d)) && (!loc || low(`${d.bn.TENBENHNHAN} ${d.ten}`).includes(loc)));
-      const saiTen = saiTenList(day).filter(d => !suaCa.includes(d));
+      const suaCa = list.length ? [] : caCanSua(day, loc);
+      const saiTen = saiTenList(day).filter(d => !suaCa.some(e => e.d === d));
       if (!list.length && !saiTen.length && !suaCa.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
       if (list.some(x => x.bd == null)) { status('Có dịch vụ chưa xếp giờ - bấm "Xếp lịch" trước.'); return; }
       const iss = showIssues();
