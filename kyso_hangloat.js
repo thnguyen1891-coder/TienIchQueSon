@@ -56,11 +56,11 @@
   // Mọi vai trò ký PDF theo chữ trên phiếu (Bảng kê + vai trò cố định của phiếu khác, VD Giấy ra viện)
   const PDF_ROLES = {
     ...BK_ROLES,
-    TK: { label: 'Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'NGƯỜI HÀNH NGHỀ KHÁM BỆNH' },
-    GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ' },
+    TK: { label: 'Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'NGƯỜI HÀNH NGHỀ KHÁM BỆNH', tpl: 'sign' },
+    GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', tpl: 'sign' },
     // Con dấu đơn vị (vai trò "C1. CON DẤU", mẫu chữ ký là hình con dấu): đổi cỡ cho TRÒN (theo tỉ lệ ảnh dấu,
     // rộng sealW px ở cỡ xem 1,5 ~ 37 mm) rồi đặt đè lên 1/3 bên trái chữ ký Giám đốc, giữa theo chiều dọc
-    CD: { label: 'Con dấu', optRe: /CON DẤU/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', seal: 'GD', sealW: 160 }
+    CD: { label: 'Con dấu', optRe: /CON DẤU/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', seal: 'GD', sealW: 160, tpl: 'seal' }
   };
   // Vai trò cần ký của 1 loại phiếu PDF: Giấy ra viện (opts.groles: TK/GD) hoặc Bảng kê (opts.roles: NV/KT)
   const rolesOf = (c, opts) => CODES[c].roleSet
@@ -843,12 +843,56 @@
     }, 4000, 150);
   }
 
+  // Loại ảnh mẫu chữ ký: 'seal' (con dấu - hầu hết nét mực màu đỏ), 'sign' (chữ ký tay), 'blank' (ảnh trắng/trong suốt)
+  // HIS dùng 1 ảnh mẫu cho MỌI chữ ký trong 1 lượt ký -> Con dấu và chữ ký tay phải ký ở 2 lượt / 2 tài khoản.
+  const tplKindCache = new Map();
+  async function tplKind(src) {
+    if (!src) return 'blank';
+    const key = src.length + '|' + src.slice(-60);
+    if (tplKindCache.has(key)) return tplKindCache.get(key);
+    let kind = 'sign';
+    try {
+      const im = new Image();
+      im.src = src;
+      await new Promise(r => { im.onload = r; im.onerror = r; setTimeout(r, 3000); });
+      const w = Math.min(400, im.naturalWidth || 0), h = Math.round(w * (im.naturalHeight || 0) / (im.naturalWidth || 1));
+      if (w && h) {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const x = c.getContext('2d'); x.drawImage(im, 0, 0, w, h);
+        const d = x.getImageData(0, 0, w, h).data;
+        let ink = 0, red = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] > 30 && (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200)) { ink++; if (d[i] > 150 && d[i + 1] < 120 && d[i + 2] < 120) red++; }
+        }
+        kind = ink < 20 ? 'blank' : red / ink > 0.6 ? 'seal' : 'sign';
+      }
+    } catch (_) {}
+    tplKindCache.set(key, kind);
+    return kind;
+  }
+  // Nút "thêm" của mẫu chữ ký hợp với vai trò (role.tpl = 'seal' | 'sign'); không đòi loại thì lấy mẫu đầu
+  async function pickTemplate(pop, role) {
+    const adds = Array.from(pop.querySelectorAll('[id^="smartcav2-plugin-chu-ky-list-chu-ky-item-button-add-"]'));
+    if (!adds.length) throw new Error('Chưa có mẫu chữ ký nào (vào "Chữ ký" -> "Thêm mẫu chữ ký" trước)');
+    if (!role.tpl) return adds[0];
+    for (const b of adds) if (await tplKind(b.getAttribute('data-image-src')) === role.tpl) return b;
+    throw new Error(role.tpl === 'seal'
+      ? 'Tài khoản này không có mẫu chữ ký hình CON DẤU (vào "Chữ ký" -> "Thêm mẫu chữ ký")'
+      : `Tài khoản này không có mẫu CHỮ KÝ TAY cho vai trò ${role.label} (chỉ có con dấu / ảnh trắng)`);
+  }
+  // Khung chữ ký đang dùng đúng loại ảnh mẫu của vai trò chưa (HIS tự thêm sẵn khung bằng mẫu ưu tiên)
+  async function wrapperTplOk(w, role) {
+    if (!role.tpl) return true;
+    const im = w.querySelector('img');
+    return !im || await tplKind(im.getAttribute('src')) === role.tpl;
+  }
+
   // Thêm chữ ký vai trò vào ĐÚNG trang `page`. Khi phiếu chỉ còn 1 vai trò, HIS tự thêm sẵn 1 khung lúc mở
   // (thường ở trang đầu) -> dùng lại nếu đúng trang, sai trang thì xóa rồi thêm lại.
   async function addSignatureForRole(role, page) {
     for (const w of roleWrappers(role)) {
-      if (wrapperPage(w) === page) return w;
-      await removeWrapper(w);
+      if (wrapperPage(w) === page && await wrapperTplOk(w, role)) return w;
+      await removeWrapper(w); // sai trang, hoặc HIS tự thêm bằng mẫu sai loại (VD con dấu vào ô Giám đốc)
     }
     for (let attempt = 1; attempt <= 2; attempt++) {
       await gotoPdfPage(page);
@@ -884,8 +928,7 @@
     sel.value = opt.value;
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     await sleep(250);
-    const add = pop.querySelector('[id^="smartcav2-plugin-chu-ky-list-chu-ky-item-button-add-"]');
-    if (!add) throw new Error('Chưa có mẫu chữ ký nào (vào "Chữ ký" -> "Thêm mẫu chữ ký" trước)');
+    const add = await pickTemplate(pop, role);
     const before = new Set(allWrappers().map(x => x.id || x));
     click(add);
     const w = await waitFor(() => {
@@ -966,6 +1009,10 @@
     // Kế toán chỉ ký được khi Nhân viên lập phiếu đã ký (hoặc ký cùng lượt)
     if (todo.includes('KT') && !todo.includes('NV') && !PDF_ROLES.NV.optRe.test(signed)) {
       return { code, result: 'skip', note: 'Kế toán chỉ ký được sau Nhân viên lập phiếu -> tích thêm "Nhân viên lập phiếu" để ký cùng lượt' };
+    }
+    const kinds = new Set(todo.map(k => PDF_ROLES[k].tpl).filter(Boolean));
+    if (kinds.size > 1) {
+      return { code, result: 'error', note: `Không ký chung 1 lượt ${todo.map(k => PDF_ROLES[k].label).join(' + ')}: HIS dùng 1 ảnh mẫu cho mọi chữ ký trong lượt -> con dấu và chữ ký tay phải ký bằng 2 tài khoản (mỗi tài khoản tick 1 vai trò)` };
     }
     const { btn, why } = findSignButton(tr);
     if (!btn) return { code, result: 'error', note: why };
