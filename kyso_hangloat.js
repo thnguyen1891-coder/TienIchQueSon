@@ -1113,6 +1113,7 @@
   // "dd/mm/yyyy" -> số yyyymmdd để so sánh/sắp xếp ngày
   const dmyKey = s => { const m = /(\d{2})\/(\d{2})\/(\d{4})/.exec(String(s || '')); return m ? +(m[3] + m[2] + m[1]) : 0; };
   const PDT_MAX_DAYS = 62;
+  const PDT_AHEAD_DAYS = 14; // "Đến ngày" được phép sau hôm nay tối đa bấy nhiêu ngày (phiếu tạo trước)
   // Các ngày từ tu đến den (dd/mm/yyyy, tính cả 2 đầu), tối đa PDT_MAX_DAYS ngày
   function daysBetween(tu, den) {
     const p = s => { const [d, m, y] = s.split('/').map(Number); return new Date(y, m - 1, d); };
@@ -2204,7 +2205,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.0)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.1)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2436,7 +2437,9 @@
         if (dmyKey(tu) > dmyKey(den)) { alert('"Từ ngày" phải trước hoặc bằng "Đến ngày".'); return; }
         const days = daysBetween(tu, den);
         if (days[days.length - 1] !== den) { alert(`Chỉ ký tối đa ${PDT_MAX_DAYS} ngày mỗi lượt. Thu hẹp khoảng ngày lại.`); return; }
-        if (dmyKey(den) > dmyKey(todayVN())) { alert(`"Đến ngày" (${den}) sau hôm nay (${todayVN()}).`); return; }
+        // Phiếu điều trị có thể đã tạo trước cho các ngày tới (tiện ích Tạo phiếu điều trị) -> cho ký tới tối đa PDT_AHEAD_DAYS ngày sau hôm nay
+        const ahead = daysBetween(todayVN(), den).length - 1;
+        if (ahead > PDT_AHEAD_DAYS) { alert(`"Đến ngày" (${den}) quá xa: chỉ ký phiếu tạo tới tối đa ${PDT_AHEAD_DAYS} ngày sau hôm nay (${todayVN()}).`); return; }
         ngayTxt = tu === den ? `ngày ${tu}` : `từ ${tu} đến ${den} (${days.length} ngày)`;
         if (!dryRun && (tu !== todayVN() || den !== todayVN()) &&
           !confirm(`Khoảng ngày đang chọn KHÁC hôm nay (${todayVN()}).\nVẫn ký phiếu điều trị tạo ${ngayTxt}?`)) return;
