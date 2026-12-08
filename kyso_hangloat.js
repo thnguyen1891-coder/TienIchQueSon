@@ -2241,7 +2241,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.2)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.3)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2465,7 +2465,7 @@
       if (!list.length) { alert('Chọn ít nhất 1 bệnh nhân.'); return; }
       if (findKySoScope()) { alert('Hãy đóng cửa sổ Ký số đang mở trước.'); return; }
       const roles = Array.from(panel.querySelectorAll('.ksh-role:checked')).map(c => c.value);
-      if (codes.some(c => CODES[c].pdf && c !== 'PDT') && !roles.length) { alert('Chọn vai trò ký Bảng kê: Nhân viên lập phiếu và/hoặc Kế toán.'); return; }
+      if (codes.some(isBk) && !roles.length) { alert('Chọn vai trò ký Bảng kê: Nhân viên lập phiếu và/hoặc Kế toán.'); return; }
       const { tu, den } = readRange();
       let ngayTxt = '';
       if (codes.includes('PDT')) {
