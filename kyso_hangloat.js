@@ -58,9 +58,9 @@
     ...BK_ROLES,
     TK: { label: 'Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'NGƯỜI HÀNH NGHỀ KHÁM BỆNH' },
     GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ' },
-    // Con dấu đơn vị (vai trò "C1. CON DẤU", mẫu chữ ký là hình con dấu): cùng ô "Đại diện đơn vị", lệch sang trái
-    // 1/3 khung để dấu đè lên phần đầu chữ ký Giám đốc như đóng dấu trên giấy
-    CD: { label: 'Con dấu', optRe: /CON DẤU/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', shiftX: -0.35 }
+    // Con dấu đơn vị (vai trò "C1. CON DẤU", mẫu chữ ký là hình con dấu): đổi cỡ cho TRÒN (theo tỉ lệ ảnh dấu,
+    // rộng sealW px ở cỡ xem 1,5 ~ 37 mm) rồi đặt đè lên 1/3 bên trái chữ ký Giám đốc, giữa theo chiều dọc
+    CD: { label: 'Con dấu', optRe: /CON DẤU/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', seal: 'GD', sealW: 160 }
   };
   // Vai trò cần ký của 1 loại phiếu PDF: Giấy ra viện (opts.groles: TK/GD) hoặc Bảng kê (opts.roles: NV/KT)
   const rolesOf = (c, opts) => CODES[c].roleSet
@@ -937,7 +937,7 @@
     const cv = pdfCanvas(page);
     const maxL = (cv ? cv.offsetWidth : pg.w * sc) - w.offsetWidth;
     const maxT = (cv ? cv.offsetHeight : pg.h * sc) - w.offsetHeight;
-    const left = Math.max(0, Math.min(maxL, Math.round((ref.x + ref.w / 2) * sc - w.offsetWidth / 2 + (role.shiftX || 0) * w.offsetWidth)));
+    const left = Math.max(0, Math.min(maxL, Math.round((ref.x + ref.w / 2) * sc - w.offsetWidth / 2)));
     const top = Math.max(0, Math.min(maxT, Math.round((pg.h - ref.y) * sc + 4)));
     return { left, top };
   }
@@ -1002,8 +1002,17 @@
       const page = Math.max(...pages);
       await gotoPdfPage(page);
       const w = await addSignatureForRole(role, page);
-      const t = computeTarget(info, role, page, w);
+      let t = computeTarget(info, role, page, w);
       if (!t) throw new Error(`Không tính được vị trí ký "${role.anchor}"`);
+      if (role.seal) {
+        // Vị trí chữ ký Giám đốc (khung mặc định cùng cỡ khung dấu lúc mới thêm) -> dấu đè 1/3 trái chữ ký đó
+        const W = w.offsetWidth, H = w.offsetHeight;
+        const g = computeTarget(info, PDF_ROLES[role.seal], page, w) || t;
+        const rs = await mainCall('resizeSignature', { page, roleRe: role.optRe.source, width: role.sealW });
+        await sleep(200);
+        t = { left: Math.max(0, Math.round(g.left + W / 3 - rs.ow)), top: Math.max(0, Math.round(g.top + H / 2 - rs.oh / 2)) };
+        ctx.log(`  ${tag}: con dấu ${rs.width}x${rs.height}px (tròn theo ảnh dấu), đè 1/3 trái chữ ký ${PDF_ROLES[role.seal].label}`);
+      }
       // Khung chữ ký của vai trò này trên trang (HIS có thể vẽ lại -> tìm lại theo tên vai trò)
       const getW = () => pageWrappers(page).filter(x => role.optRe.test((x.textContent || '').normalize('NFC'))).pop();
       let moved = await dragWrapperTo(getW, t.left, t.top);
