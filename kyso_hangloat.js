@@ -2240,7 +2240,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ksh-panel';
     panel.innerHTML = `
-      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.5)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
+      <div class="ksh-head"><b>Ký số hàng loạt ${IS_PDT ? 'PĐT / Bảng kê / CLS / TTPT / Bệnh án' : 'XML'} <span style="font-weight:normal;opacity:.8">(bản 14.6)</span></b><span class="ksh-x" title="Đóng">✕</span></div>
       <div class="ksh-codes"></div>
       <div class="ksh-skip"><label><input type="checkbox" class="ksh-skipdone" checked> <b>Bỏ qua vị trí đã ký xong ở lượt trước</b> (không mở lại hồ sơ đã ký)</label></div>
       <div class="ksh-bar">
@@ -2282,7 +2282,8 @@
     pageCodes.forEach(code => {
       const lb = document.createElement('label');
       // Không tích sẵn lựa chọn nào (trừ "Bỏ qua vị trí đã ký xong") - người dùng tự chọn
-      lb.innerHTML = `<input type="checkbox" value="${code}"> ${CODES[code].label}`;
+      // Thêm chữ "Ký" trước tên phiếu (giữ số thứ tự đầu dòng nếu có: "01. Ký XML ...")
+      lb.innerHTML = `<input type="checkbox" value="${code}"> ${CODES[code].label.replace(/^(\d+\.\s*)?/, '$1Ký ')}`;
       codesBox.appendChild(lb);
       if (isBk(code)) pdfBoxes.push(lb.querySelector('input'));
       if (code === 'PDT') {
