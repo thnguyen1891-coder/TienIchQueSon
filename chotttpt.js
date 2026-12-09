@@ -126,7 +126,7 @@
       const ten = t.replace(/^\([^)]*\)/, '').replace(/\(Hoạt động\)/i, '').trim();
       const l = low(t);
       const type = /sắc thuốc|mxt\./.test(l) ? 'sac' : /btl|kết hợp siêu âm/.test(l) ? 'btl' : /điện xung|mđx\./.test(l) ? 'dx'
-        : /châm cứu|mđc\./.test(l) ? 'cham' : /khí dung|xkd\./.test(l) ? 'kd' : /hồng ngoại|đèn/.test(l) ? 'den' : 'khac';
+        : /châm cứu|mđc\./.test(l) ? 'cham' : /khí dung|xkd\./.test(l) ? 'kd' : /hồng ngoại|đèn|đhn\./.test(l) ? 'den' : 'khac';
       return { id: o.value, code, ten, type, cap: type === 'sac' ? 16 : 1 };
     });
   }
@@ -157,8 +157,9 @@
       { re: 'điện xung', dur: 15, nghi: 1, group: 'B', may: ['dx', 'btl'], prio: 1 },
       { re: 'siêu âm', dur: 15, nghi: 1, group: 'B', may: ['btl'], prio: 1 },
       { re: 'vận động|kéo giãn|kéo nắn|parafin', dur: 15, nghi: 1, group: 'B', may: [], prio: 1 },
-      // lịch sử: hồng ngoại do CHÍNH người làm hào châm làm tiếp ngay sau (nghỉ 5 phút), không có máy
-      { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: [], theo: 'châm', prio: 3.5 },
+      // lịch sử: hồng ngoại do CHÍNH người làm hào châm làm tiếp ngay sau (nghỉ 5 phút)
+      // máy: Đèn hồng ngoại TNE DIMMER 1, 2 (ĐHN., thêm trên HIS 12/2026) - mỗi đèn 1 BN 1 lúc
+      { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: ['den'], theo: 'châm', prio: 3.5 },
       { re: 'cấy chỉ', dur: 30, nghi: 5, group: 'C', may: [], prio: 4 },
       { re: 'điện châm|điện mãng châm|điện nhĩ châm', dur: 25, nghi: 5, group: 'A', may: ['cham'], tu: '07:30', prio: 3 },
       // Hào châm (08.0002.0224): lịch sử chốt 25 phút, không máy, y sĩ nhóm châm
@@ -221,6 +222,11 @@
           cfg.mayCuaNguoi = cfg.mayCuaNguoi || {};
           for (const [id, f] of Object.entries(DEFAULT_CFG.mayCuaNguoi)) cfg.mayCuaNguoi[id] = Object.assign({}, f, cfg.mayCuaNguoi[id] || {});
           cfg.hoc11 = 1; mig = true;
+        }
+        // hồng ngoại: HIS đã có 2 đèn hồng ngoại (ĐHN.) -> gán máy đèn khi xếp lịch (1 lần cho cấu hình đã lưu)
+        if (!cfg.denMay) {
+          cfg.rules.forEach(r => { if (/hồng ngoại/.test(r.re) && !(r.may || []).length) r.may = ['den']; });
+          cfg.denMay = 1; mig = true;
         }
         if (mig) saveCfg();
         res(cfg);
@@ -1106,6 +1112,8 @@
     for (const d of done) {
       const r = ruleOf(d.ten);
       if (!r || !(r.may || []).length || (d.may && d.may !== '0')) continue;
+      // đèn hồng ngoại mới có trên HIS từ 12/2026: ca hồng ngoại đã chốt trước đó không có máy là đúng -> không tự thêm đèn
+      if (r.may.every(t => t === 'den')) continue;
       const e0 = ent.get(d);
       const p = (e0 && e0.p) || d.p;
       const fav = cfg.mayCuaNguoi[p] || {};
