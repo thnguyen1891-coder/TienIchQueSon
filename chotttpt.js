@@ -1257,7 +1257,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-ttpt-panel';
     panel.innerHTML = `
-      <div class="ct-head"><b>Chốt thủ thuật hàng loạt</b><span class="ct-x" title="Đóng">✕</span></div>
+      <div class="ct-head"><b>Chốt thủ thuật hàng loạt <small style="font-weight:normal;opacity:.75">v${(() => { try { return esc(chrome.runtime.getManifest().version); } catch (_) { return '?'; } })()}</small></b><span class="ct-x" title="Đóng">✕</span></div>
       <div class="ct-opt">Ngày <input type="date" class="ct-day"> Khoa <select class="ct-khoa"><option value="">(tất cả)</option></select>
         <button type="button" class="ct-load">Tải DS</button> <button type="button" class="ct-cfgbtn" title="Nhóm người làm, số phút, máy">⚙ Cấu hình</button>
         <div class="ct-staff"></div></div>
@@ -1847,10 +1847,16 @@
       // Nhịp tim mỗi giây: hiện bước + số giây đang chờ; khoảng cách 2 nhịp > 15 giây = trang/Chrome bị dừng
       // (tab bị ẩn/thu nhỏ -> Chrome làm chậm, hoặc HIS khóa trang) -> ghi log để biết nguyên nhân treo
       const HAN_MS = 4 * 60000;
-      let t0Dv = Date.now(), nhip = Date.now(), daBaoAn = false, dangChot = '';
+      let t0Dv = Date.now(), nhip = Date.now(), daBaoAn = false, dangChot = '', anLuc = document.hidden ? Date.now() : 0;
+      // nhớ lúc tab bị ẩn: quay lại tab thì nhịp đầu tiên thấy tab đang hiện -> trước đây ghi nhầm "HIS/máy bận"
+      const onVis = () => { if (document.hidden) anLuc = Date.now(); };
+      document.addEventListener('visibilitychange', onVis);
       const hb = setInterval(() => {
-        const now = Date.now(), gap = now - nhip; nhip = now;
-        if (gap > 15000) log(`  ⏸ Trang bị dừng ${Math.round(gap / 1000)} giây${document.hidden ? ' (tab đang bị ẩn/thu nhỏ - Chrome làm chậm)' : ' (HIS/máy bận)'}`);
+        const now = Date.now(), gap = now - nhip, truoc = nhip; nhip = now;
+        // thời gian trang bị dừng không tính vào hạn 4 phút của dịch vụ
+        if (gap > 2000 && hanChot) hanChot += gap;
+        const an = document.hidden || anLuc >= truoc;
+        if (gap > 15000) log(`  ⏸ Trang bị dừng ${Math.round(gap / 1000)} giây${an ? ' (tab bị ẩn/thu nhỏ/che kín - Chrome cho trang ngủ)' : ' (HIS/máy bận)'}`);
         if (document.hidden && !daBaoAn) { daBaoAn = true; log('  ⚠ Tab HIS đang bị ẩn/thu nhỏ: Chrome làm chậm tiện ích - để tab này hiện trên màn hình khi chốt'); }
         if (!document.hidden) daBaoAn = false;
         if (dangChot && hanChot) status(`${dangChot} · ${buoc} · ${Math.round((now - t0Dv) / 1000)}s`);
@@ -1905,7 +1911,7 @@
         notify(loi ? `Xong: ${tb}, ${loi} lỗi - xem nhật ký` : `Xong: ${tb}`, !loi && !stop);
         plan = plan.filter(x => !x.doneNow);
         renderList();
-      } finally { clearInterval(hb); hanChot = 0; running = false; busyUi(false); status(''); }
+      } finally { clearInterval(hb); document.removeEventListener('visibilitychange', onVis); hanChot = 0; running = false; busyUi(false); status(''); }
     });
 
     $('.ct-x').addEventListener('click', () => { panel.style.display = 'none'; });
