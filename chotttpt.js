@@ -714,7 +714,16 @@
       if (e.source !== window || !e.data || e.data.__chotTtptRe !== id) return;
       window.removeEventListener('message', on); clearTimeout(t); res(e.data);
     };
-    const t = setTimeout(() => { window.removeEventListener('message', on); rej(new Error('Không gọi được ô soạn thảo trình tự (tải lại trang)')); }, timeout);
+    // Đếm giờ theo nhịp 250ms, KHÔNG tính khoảng trang bị HIS khóa (nhịp trễ > 1 giây): trước đây trang đứng 19 giây
+    // -> hết 5 giây ngay khi trang chạy lại, báo "Không gọi được ô soạn thảo" dù câu trả lời (đã điền) đến cùng lúc.
+    let waited = 0, last = Date.now(), t = 0;
+    const tick = () => {
+      const now = Date.now(), gap = now - last; last = now;
+      if (gap < 1000) waited += gap;
+      if (waited >= timeout) { window.removeEventListener('message', on); rej(new Error('Không gọi được ô soạn thảo trình tự (tải lại trang)')); return; }
+      t = setTimeout(tick, 250);
+    };
+    t = setTimeout(tick, 250);
     window.addEventListener('message', on);
     window.postMessage(Object.assign({ __chotTtpt: cmd, id }, extra), '*');
   });
