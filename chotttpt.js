@@ -1531,7 +1531,14 @@
     const count = () => { const c = plan.filter(x => x.ck).length; $('.ct-count').textContent = day ? `${c}/${plan.length} dịch vụ chưa chốt · ${day.done.length} đã chốt` : ''; };
     $('.ct-find').addEventListener('input', renderList);
     $('.ct-showdone').addEventListener('change', renderList);
-    $('.ct-all').addEventListener('change', e => { const vis = new Set(filtered().map(([, i]) => i)); plan.forEach((x, i) => { if (vis.has(i)) x.ck = e.target.checked; }); renderList(); disarm(); });
+    // Chọn tất cả: BỎ QUA dòng Xếp lịch không xếp được (x.err - dòng đỏ, VD hết mẻ / chưa chọn người trực) -> Chốt không bị chặn
+    $('.ct-all').addEventListener('change', e => {
+      const on = e.target.checked, vis = new Set(filtered().map(([, i]) => i));
+      let bo = 0;
+      plan.forEach((x, i) => { if (!vis.has(i)) return; x.ck = on && !x.err; if (on && x.err) bo++; });
+      renderList(); disarm();
+      if (bo) status(`Đã bỏ chọn ${bo} dịch vụ không xếp lịch được (dòng đỏ) - sửa giờ/người tay rồi tick lại nếu cần.`);
+    });
     $('.ct-list').addEventListener('change', e => {
       if (e.target.classList.contains('ct-dck')) {
         const j = day.done[+e.target.closest('tr[data-d]').dataset.d];
