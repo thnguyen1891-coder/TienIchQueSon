@@ -80,8 +80,22 @@
     fn.__bhyt = true;
     $.ajax = fn;
   };
+  // Tab bị ẩn/thu nhỏ (hoặc cửa sổ bị che kín) lâu: Chrome (Tiết kiệm năng lượng/bộ nhớ) ĐÓNG BĂNG trang -> chốt dừng hàng
+  // chục giây. Trang đang giữ Web Lock thì Chrome không đóng băng -> giữ 1 khóa suốt lúc tiện ích chạy.
+  let thaKhoa = null, muonKhoa = false, dangXin = false;
+  const giuKhoa = on => {
+    muonKhoa = on;
+    if (on && !thaKhoa && !dangXin && navigator.locks) {
+      dangXin = true;
+      try {
+        navigator.locks.request('bhytChotTtptDangChay', () => { dangXin = false; return muonKhoa ? new Promise(r => { thaKhoa = r; }) : null; })
+          .catch(() => { dangXin = false; });
+      } catch (_) { dangXin = false; }
+    } else if (!on && thaKhoa) { const r = thaKhoa; thaKhoa = null; r(); }
+  };
   const guard = on => {
     dangChay = !!on;
+    giuKhoa(!!on);
     if (on) { patchAjax(); try { patchGrid(); } catch (_) {} }
     if (on) {
       window.alert = m => { bao('alert', m); };
