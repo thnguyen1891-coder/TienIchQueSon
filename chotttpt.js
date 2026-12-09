@@ -159,7 +159,8 @@
       { re: 'vận động|kéo giãn|kéo nắn|parafin', dur: 15, nghi: 1, group: 'B', may: [], prio: 1 },
       // lịch sử: hồng ngoại do CHÍNH người làm hào châm làm tiếp ngay sau (nghỉ 5 phút)
       // máy: Đèn hồng ngoại TNE DIMMER 1, 2 (ĐHN., thêm trên HIS 12/2026) - mỗi đèn 1 BN 1 lúc
-      { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: ['den'], theo: 'châm', prio: 3.5 },
+      // mayTuyChon: 2 đèn đều bận thì vẫn chốt đúng giờ, KHÔNG mã máy (không lùi giờ chờ đèn)
+      { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: ['den'], mayTuyChon: true, theo: 'châm', prio: 3.5 },
       { re: 'cấy chỉ', dur: 30, nghi: 5, group: 'C', may: [], prio: 4 },
       { re: 'điện châm|điện mãng châm|điện nhĩ châm', dur: 25, nghi: 5, group: 'A', may: ['cham'], tu: '07:30', prio: 3 },
       // Hào châm (08.0002.0224): lịch sử chốt 25 phút, không máy, y sĩ nhóm châm
@@ -227,6 +228,11 @@
         if (!cfg.denMay) {
           cfg.rules.forEach(r => { if (/hồng ngoại/.test(r.re) && !(r.may || []).length) r.may = ['den']; });
           cfg.denMay = 1; mig = true;
+        }
+        // hết đèn rảnh -> vẫn chốt không mã máy
+        if (!cfg.denTuyChon) {
+          cfg.rules.forEach(r => { if (/hồng ngoại/.test(r.re)) r.mayTuyChon = true; });
+          cfg.denTuyChon = 1; mig = true;
         }
         if (mig) saveCfg();
         res(cfg);
@@ -436,7 +442,8 @@
               if (w == null) { may = m.id; break; }
               wait = wait == null ? w : Math.min(wait, w);
             }
-            if (may === '0') nx = wait;
+            // máy tùy chọn (đèn hồng ngoại): hết máy rảnh thì vẫn làm đúng giờ, không gán máy (không lùi giờ chờ máy)
+            if (may === '0' && !r.mayTuyChon) nx = wait;
           }
           if (nx == null) break;
           t = Math.max(Math.ceil(nx), t + 1);
@@ -448,7 +455,8 @@
       }
       if (!best) { res.err = 'Hết giờ hoạt động / không còn người hoặc máy rảnh'; continue; }
       Object.assign(res, { p: best.pid, may: best.may, bd: best.t, kt: best.t + r.dur });
-      if (r.may && r.may.length && best.may === '0') res.warn = cand.length ? '' : `Không có máy loại ${r.may.join('/')} trong DS máy HIS -> để trống`;
+      if (r.may && r.may.length && best.may === '0') res.warn = !cand.length ? `Không có máy loại ${r.may.join('/')} trong DS máy HIS -> để trống`
+        : r.mayTuyChon ? `Các máy ${r.may.join('/')} đều bận lúc ${hm(best.t)} -> chốt không mã máy` : '';
       busy.addJob({ bn: j.bn, p: res.p, may: res.may, bd: res.bd, kt: res.kt }, r, mays);
     }
     // ---- Dịch vụ làm theo MẺ (sắc thuốc): người trực; máy rảnh thì sắc các thang đã sẵn sàng (tối đa r.me BN/mẻ) ----
@@ -545,7 +553,7 @@
       }
       const tg = toMin((cfg.tuGio || {})[x.p]);
       if (!x.old && tg != null && x.bd < tg && !(r && r.chung)) add(x, `${shortName(x.p)} làm thủ thuật từ ${hm(tg)}`);
-      if (r && r.may && r.may.length && (!x.may || x.may === '0') && mays.some(m => r.may.includes(m.type))) add(x, 'thiếu mã máy');
+      if (r && r.may && r.may.length && !r.mayTuyChon && (!x.may || x.may === '0') && mays.some(m => r.may.includes(m.type))) add(x, 'thiếu mã máy');
       if (!x.p) add(x, 'chưa có người làm');
     }
     for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) {
