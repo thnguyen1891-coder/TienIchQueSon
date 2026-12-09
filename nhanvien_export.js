@@ -86,7 +86,8 @@
     btn.type = 'button';
     btn.id = 'bhyt-nv-export';
     btn.textContent = 'Xuất Excel NV active';
-    btn.title = 'Xuất danh sách nhân viên đang active ra file Excel';
+    let ver = '?'; try { ver = chrome.runtime.getManifest().version; } catch (_) {}
+    btn.title = `Xuất danh sách nhân viên đang active ra file Excel (tiện ích v${ver})`;
     btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); onClick(btn); });
     anchor.after(btn);
   }

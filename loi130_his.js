@@ -25,7 +25,7 @@
     const b = document.createElement('button');
     b.id = 'bhyt-log130-btn';
     b.type = 'button';
-    b.textContent = '📥 Lưu log mã giao dịch (cả 3 loại KCB) để đối chiếu lỗi cổng';
+    b.textContent = '📥 Lưu log mã giao dịch (cả 3 loại KCB) để đối chiếu lỗi cổng · v' + String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '');
     b.style.cssText = 'margin-left:8px;padding:5px 12px;font:bold 13px Arial;color:#fff;background:#6a1b9a;border:1px solid #4a148c;border-radius:4px;cursor:pointer';
     const st = document.createElement('span');
     st.style.cssText = 'margin-left:8px;font:bold 12px Arial;color:#6a1b9a';

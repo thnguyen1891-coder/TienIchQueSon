@@ -71,6 +71,7 @@ const Storage = {
 // 2. KHỞI TẠO VÀ DOM ELEMENTS
 // ==========================================
 document.addEventListener('DOMContentLoaded', async () => {
+  try { const v = document.getElementById('appVersion'); if (v) v.textContent = 'v' + chrome.runtime.getManifest().version; } catch (_) {}
   initElements();
   initTabs();
   initEvents();

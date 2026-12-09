@@ -208,7 +208,7 @@
     main.type = 'button';
     main.className = 'bhyt-lsk-export';
     main.textContent = 'Excel ▾';
-    main.title = 'Xuất lịch sử khám ra Excel';
+    main.title = `Xuất lịch sử khám ra Excel (tiện ích v${(() => { try { return chrome.runtime.getManifest().version; } catch (_) { return '?'; } })()})`;
     const menu = document.createElement('div');
     menu.className = 'bhyt-lsk-menu';
     wrap.append(main, menu);

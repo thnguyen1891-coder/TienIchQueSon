@@ -484,7 +484,7 @@
   function mount() {
     if (panel || !PANEL_PATH.test(location.pathname)) return;
     panel = el('div', 'position:fixed;left:12px;bottom:12px;z-index:2147483646;width:420px;background:#fff;border:1px solid #c7d2fe;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.18);font:12px/1.4 system-ui,sans-serif;color:#222');
-    const head = el('div', 'padding:6px 10px;background:#4338ca;color:#fff;border-radius:10px 10px 0 0;cursor:pointer;font-weight:600', 'KSK ký lại — Bước 1 & 3 (Cổng csdlksk) ▾');
+    const head = el('div', 'padding:6px 10px;background:#4338ca;color:#fff;border-radius:10px 10px 0 0;cursor:pointer;font-weight:600', `KSK ký lại — Bước 1 & 3 (Cổng csdlksk) v${(() => { try { return chrome.runtime.getManifest().version; } catch (_) { return '?'; } })()} ▾`);
     const body = el('div', 'padding:8px 10px');
     head.onclick = () => { body.style.display = body.style.display === 'none' ? '' : 'none'; };
     body.appendChild(el('div', 'color:#555;margin-bottom:4px',

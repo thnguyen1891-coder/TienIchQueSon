@@ -11,6 +11,8 @@
   window.__bhytClsCd = true;
 
   const DVTT = '49008';
+  // số phiên bản tiện ích hiện cạnh tiêu đề bảng
+  const verTag = () => { let v = ''; try { v = chrome.runtime.getManifest().version; } catch (_) { v = document.documentElement.dataset.bhytVer || '?'; } return `<small style="font-weight:normal;opacity:.75">v${String(v).replace(/[^\d.]/g, '')}</small>`; };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const $id = id => document.getElementById(id);
   const norm = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toUpperCase();
@@ -666,7 +668,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-cls-panel';
     panel.innerHTML = `
-      <div class="cl-head"><b>Chỉ định cận lâm sàng</b><span class="cl-x" title="Đóng">✕</span></div>
+      <div class="cl-head"><b>Chỉ định cận lâm sàng ${verTag()}</b><span class="cl-x" title="Đóng">✕</span></div>
       <div class="cl-pt"><span class="cl-name"></span> <button type="button" class="cl-ref" title="Đọc lại BN đang chọn + danh mục">↻</button><br>
         Phiếu điều trị: <select class="cl-pdt"></select></div>
       <div class="cl-have">

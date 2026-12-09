@@ -356,7 +356,8 @@
     injectStyle();
     const ov = document.createElement('div');
     ov.id = 'vpqr-ov';
-    ov.innerHTML = '<div id="vpqr-box"><div class="hd"><span>Mã QR thanh toán</span><button title="Đóng">×</button></div><div class="bd"></div><div class="ft"></div></div>';
+    let ver = '?'; try { ver = String(chrome.runtime.getManifest().version).replace(/[^\d.]/g, ''); } catch (_) {}
+    ov.innerHTML = '<div id="vpqr-box"><div class="hd"><span>Mã QR thanh toán <small style="font-weight:normal;opacity:.75">v' + ver + '</small></span><button title="Đóng">×</button></div><div class="bd"></div><div class="ft"></div></div>';
     ov.addEventListener('mousedown', (e) => { if (e.target === ov) closeModal(); });
     ov.querySelector('.hd button').onclick = closeModal;
     document.body.appendChild(ov);

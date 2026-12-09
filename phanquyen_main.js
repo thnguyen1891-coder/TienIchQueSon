@@ -409,7 +409,7 @@
     qbar.id = 'bhyt-pq-quick';
     qbar.style.cssText = 'margin:4px 0;padding:5px 6px;font-size:12px;background:#eef4fb;border:1px solid #cddcee;border-radius:4px;color:#0a3f72';
     const bs = 'margin:2px 3px 2px 0;padding:2px 8px;font-size:12px;border:1px solid #9bb6d8;border-radius:4px;background:#fff;color:#0a3f72;cursor:pointer';
-    qbar.innerHTML = '<b>Phân quyền nhanh:</b> ' + ORDER.map(id => ROLES.find(r => r.id === id)).map(r =>
+    qbar.innerHTML = '<b>Phân quyền nhanh</b> <small style="opacity:.7">v' + String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '') + '</small><b>:</b> ' + ORDER.map(id => ROLES.find(r => r.id === id)).map(r =>
       `<button type="button" data-role="${r.id}" style="${bs}">${r.label}</button>`).join('') +
       `<button type="button" class="pq-inactive" style="${bs};border-color:#b91c1c;color:#b91c1c" title="Chọn hết tài khoản không active bên trái, chỉ tích Hệ thống › Thông tin nhân viên">⛔ Tài khoản không active</button>` +
       `<div style="margin-top:3px"><button type="button" class="pq-save" style="${bs}">💾 Lưu làm mẫu</button>` +

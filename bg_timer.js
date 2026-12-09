@@ -5,6 +5,10 @@
 // khi tab HIỆN, dùng lại hẹn giờ gốc của trình duyệt (y hệt bình thường).
 // Nạp ở cả 2 "world" (trang HIS = MAIN, tiện ích = ISOLATED), mọi iframe, trước mọi script khác.
 // Không tạo được Worker (VD trang chặn) -> giữ nguyên hẹn giờ gốc, không ảnh hưởng gì.
+// Số phiên bản tiện ích -> <html data-bhyt-ver="2.4.xx">: script MAIN world (không gọi được chrome.runtime) đọc để hiện trên bảng
+try {
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest) document.documentElement.dataset.bhytVer = chrome.runtime.getManifest().version;
+} catch (_) {}
 (function () {
   'use strict';
   const W = window;

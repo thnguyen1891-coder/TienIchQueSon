@@ -15,6 +15,8 @@
   if (window.__bhytTaoPdt) return;
   window.__bhytTaoPdt = true;
 
+  // số phiên bản tiện ích hiện cạnh tiêu đề bảng
+  const verTag = () => { let v = ''; try { v = chrome.runtime.getManifest().version; } catch (_) { v = document.documentElement.dataset.bhytVer || '?'; } return `<small style="font-weight:normal;opacity:.75">v${String(v).replace(/[^\d.]/g, '')}</small>`; };
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const $id = id => document.getElementById(id);
   const norm = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').trim().toUpperCase();
@@ -636,7 +638,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-tpdt-panel';
     panel.innerHTML = `
-      <div class="tp-head"><b>Tạo phiếu điều trị ngày kế tiếp</b><span class="tp-x" title="Đóng">✕</span></div>
+      <div class="tp-head"><b>Tạo phiếu điều trị ngày kế tiếp ${verTag()}</b><span class="tp-x" title="Đóng">✕</span></div>
       <div class="tp-opt">Mỗi BN tạo thêm <select class="tp-n">${[1, 2, 3, 4, 5, 6, 7].map(i => `<option value="${i}">${i}</option>`).join('')}</select> ngày
         (tính từ <b>sau phiếu mới nhất</b>). Không tạo quá ngày <input type="date" class="tp-max"><br>
         Chép từ phiếu ngày trước: <label><input type="checkbox" class="tp-yl" checked> Y lệnh + giờ lập</label>

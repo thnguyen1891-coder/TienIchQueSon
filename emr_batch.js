@@ -9,6 +9,8 @@
   if (window.top !== window || window.__bhytEmrBatch) return;
   window.__bhytEmrBatch = true;
 
+  // số phiên bản tiện ích (bg_timer.js ghi vào <html data-bhyt-ver>) hiện cạnh tiêu đề bảng
+  const verTag = () => `<small style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small>`;
   const MAX_PER_SEND = 10;   // giới hạn của HIS
   const POLL_MS = 20000;     // chu kỳ kiểm tra hồ sơ đã gửi đủ chưa
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -264,7 +266,7 @@
     }).join('');
     m.innerHTML = `
       <div class="sm-box">
-        <div class="sm-head"><b>Thống kê số lưu trữ EMR: ${esc(st.tu)} - ${esc(st.den)}</b> <span>(${esc(st.theo)})</span>
+        <div class="sm-head"><b>Thống kê số lưu trữ EMR: ${esc(st.tu)} - ${esc(st.den)} ${verTag()}</b> <span>(${esc(st.theo)})</span>
           <span class="sm-sp"></span>
           <button type="button" class="sm-open">Mở hết</button>
           <button type="button" class="sm-xls">⬇ Xuất Excel</button>
@@ -329,7 +331,7 @@
     const panel = document.createElement('div');
     panel.id = 'bhyt-emr-panel';
     panel.innerHTML = `
-      <div class="em-head"><b>Đẩy EMR nhiều khoa</b><span class="em-x" title="Đóng">✕</span></div>
+      <div class="em-head"><b>Đẩy EMR nhiều khoa ${verTag()}</b><span class="em-x" title="Đóng">✕</span></div>
       <div class="em-note">Dùng <b>Từ ngày / Đến ngày / Trạng thái / BANT</b> đang chọn trên trang. Gửi / cấp số từng đợt ${MAX_PER_SEND} BN (giới hạn của HIS).</div>
       <div class="em-opts">
         <div>Đối tượng: <label><input type="checkbox" class="em-dt" value="1" checked> Có BHYT</label>

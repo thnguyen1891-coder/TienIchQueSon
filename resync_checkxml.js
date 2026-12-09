@@ -44,7 +44,7 @@
     const box = document.createElement('div');
     box.id = 'bhyt-rs-cx';
     box.innerHTML = `
-      <div class="rs-h">🔁 Đồng bộ lại hồ sơ (B1 lấy DS · B5 xác nhận đẩy)</div>
+      <div class="rs-h">🔁 Đồng bộ lại hồ sơ (B1 lấy DS · B5 xác nhận đẩy) <small style="font-weight:normal;opacity:.75">v${(() => { try { return String(chrome.runtime.getManifest().version).replace(/[^\d.]/g, ''); } catch (_) { return '?'; } })()}</small></div>
       <div class="rs-b">
         <div>Lấy các hồ sơ đang hiện trong bảng (nếu có tích chọn thì chỉ lấy hồ sơ được tích) để:
           <b>B2</b> xóa hồ sơ cũ trên cổng gdbhyt → <b>B3</b> hủy ký + ký lại "01. XML … BHXH 4750" trên HIS.</div>

@@ -382,7 +382,7 @@
   function mount() {
     if (panel) return;
     panel = el('div', 'position:fixed;left:12px;bottom:12px;z-index:2147483646;width:440px;background:#fff;border:1px solid #a7f3d0;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.18);font:12px/1.4 system-ui,sans-serif;color:#222');
-    const head = el('div', 'padding:6px 10px;background:#047857;color:#fff;border-radius:10px 10px 0 0;cursor:pointer;font-weight:600', 'KSK ký lại — Bước 2 & 4 (csdlyte) ▾');
+    const head = el('div', 'padding:6px 10px;background:#047857;color:#fff;border-radius:10px 10px 0 0;cursor:pointer;font-weight:600', `KSK ký lại — Bước 2 & 4 (csdlyte) v${(() => { try { return chrome.runtime.getManifest().version; } catch (_) { return '?'; } })()} ▾`);
     const body = el('div', 'padding:8px 10px');
     head.onclick = () => { body.style.display = body.style.display === 'none' ? '' : 'none'; };
     const autoWrap = el('div', 'margin:0 0 6px;padding:6px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px');

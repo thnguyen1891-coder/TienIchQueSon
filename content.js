@@ -12181,6 +12181,17 @@
   }
 
   function insertContainer(el) {
+    // số phiên bản tiện ích ở tiêu đề khung kết quả (để biết máy đang dùng bản nào)
+    try {
+      const lg = el.querySelector('legend');
+      if (lg && !lg.querySelector('.bhyt-ver')) {
+        const v = document.createElement('span');
+        v.className = 'bhyt-ver';
+        v.style.cssText = 'font-weight:normal;font-size:11px;opacity:.7;margin-left:6px';
+        v.textContent = 'v' + chrome.runtime.getManifest().version;
+        lg.appendChild(v);
+      }
+    } catch (_) {}
     const target = document.getElementById('thongtintiepnhan') ||
                    document.getElementById('tabtiepnhan') ||
                    document.querySelector('.tab-content') ||
