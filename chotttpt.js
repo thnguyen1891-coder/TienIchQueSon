@@ -11,7 +11,13 @@
   if (window.__bhytChotTtpt) return;
   window.__bhytChotTtpt = true;
 
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // Canh giờ khi chốt: mỗi dịch vụ có hạn (hanChot); quá hạn thì sleep/waitFor ném lỗi -> bỏ qua dịch vụ đó, chạy tiếp
+  // (trước đây HIS chậm / Chrome làm chậm tab ẩn -> treo hàng chục phút). buoc = bước đang làm, để ghi log.
+  let hanChot = 0, buoc = '';
+  const B = s => { buoc = s; };
+  const quaHan = () => hanChot && Date.now() > hanChot;
+  const loiQuaHan = () => new Error(`Quá thời gian ở bước "${buoc || '?'}" (HIS phản hồi chậm) - bỏ qua dịch vụ này, kiểm tra tay`);
+  const sleep = ms => new Promise((r, j) => setTimeout(() => quaHan() ? j(loiQuaHan()) : r(), ms));
   const $id = id => document.getElementById(id);
   const low = s => String(s || '').normalize('NFC').toLowerCase();
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -23,6 +29,7 @@
     const t0 = Date.now();
     while (Date.now() - t0 < timeout) {
       if (stop) throw new Error('Đã dừng');
+      if (quaHan()) throw loiQuaHan();
       const v = fn();
       if (v) return v;
       await sleep(step);
@@ -714,6 +721,7 @@
 
   async function chotOne(x, dmy, log) {
     const j = x.j;
+    B('chọn BN / dịch vụ');
     let sv = await openBn(j, dmy);
     clickRow(sv);
     if (!await waitFor(() => ($id('madv')?.value || '') === j.madv, 5000)) throw new Error('Không chọn được dịch vụ');
@@ -726,6 +734,7 @@
       sv = await openBn(j, dmy);
     }
     // 2. Kết quả
+    B('mở hộp kết quả');
     const dlg = $id('dialog_capnhatketquattpt');
     sv.querySelector('td:not([aria-describedby$="_cb"])').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     if (!await waitFor(() => shown(dlg) && ($id('ngaychidinh_ct')?.value || ''), 8000)) throw new Error('Không mở được hộp kết quả');
@@ -778,12 +787,14 @@
       setVal('ma_bacsipttt', x.p); setVal('bacsipttt', tenTtv); await sleep(200);
     }
     await datLaiGio(x, dmy);
+    B('Lưu kết quả');
     $id('luu_tt').click();
     const msgs = await collectPopups(/cập nhật thành công/i, 10000);
     await sleep(300);
     if (shown(dlg)) $id('bt_ttpt_dong')?.click();
     await waitFor(() => !shown(dlg), 3000);
     if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
+    B('kiểm tra lại kết quả');
     // 3. Kiểm tra lại trên HIS; sai thì mở lại, sửa đúng, Lưu lại (tối đa 2 lần)
     const want = { tenTtv, mau: filled ? mau.html : '' };
     // Phòng hờ: tên lưu chưa đúng -> mở lại và Lưu lần 2
@@ -966,6 +977,7 @@
       const x = { j: d, p: d.p, may: d.may, bd: d.bd, kt: d.kt };
       const nhan = d.ten ? `${d.ten}: ` : '';
       log(`  🔧 ${nhan}Lưu thông tin phiếu làm HIS đổi tên thủ thuật viên thành "${ten}" -> lưu lại tên "${tenTtv}"`);
+      B('lưu lại tên thủ thuật viên');
       let ok = false;
       for (let lan = 1; lan <= 2 && !ok; lan++) {
         try { await suaKq(x, day.dmy, { tenTtv, mau: '', daFirst: true }, log); } catch (e) { log(`  ⚠ Lưu lại tên lỗi: ${e.message}`); }
@@ -1150,6 +1162,7 @@
     const con = day.items.filter(i => i.bn.SO_PHIEU === sp && !done.some(d => d.madv === i.madv));
     if (con.length) { log(`  ℹ Phiếu còn ${con.length} dịch vụ chưa chốt - chưa lưu Ngày thực hiện ngoài phiếu`); return false; }
     if (!done.length) return false;
+    B('lưu Ngày thực hiện phiếu');
     const bd = Math.max(0, Math.floor(Math.min(...done.map(d => d.bd))));
     // Chốt hết dịch vụ -> HIS tự chuyển phiếu sang DS "đã thực hiện" (Ngày thực hiện = giờ bấm Lưu) -> chọn phiếu ở DS đó
     const find = () => gridRows('list_benhnhan').find(tr => cell(tr, 'list_benhnhan', 'SO_PHIEU') === sp);
@@ -1822,13 +1835,26 @@
       disarm();
       running = true; stop = false; busyUi(true); $('.ct-log').innerHTML = '';
       const sum = { ok: 0, err: 0 };
+      // Nhịp tim mỗi giây: hiện bước + số giây đang chờ; khoảng cách 2 nhịp > 15 giây = trang/Chrome bị dừng
+      // (tab bị ẩn/thu nhỏ -> Chrome làm chậm, hoặc HIS khóa trang) -> ghi log để biết nguyên nhân treo
+      const HAN_MS = 4 * 60000;
+      let t0Dv = Date.now(), nhip = Date.now(), daBaoAn = false, dangChot = '';
+      const hb = setInterval(() => {
+        const now = Date.now(), gap = now - nhip; nhip = now;
+        if (gap > 15000) log(`  ⏸ Trang bị dừng ${Math.round(gap / 1000)} giây${document.hidden ? ' (tab đang bị ẩn/thu nhỏ - Chrome làm chậm)' : ' (HIS/máy bận)'}`);
+        if (document.hidden && !daBaoAn) { daBaoAn = true; log('  ⚠ Tab HIS đang bị ẩn/thu nhỏ: Chrome làm chậm tiện ích - để tab này hiện trên màn hình khi chốt'); }
+        if (!document.hidden) daBaoAn = false;
+        if (dangChot && hanChot) status(`${dangChot} · ${buoc} · ${Math.round((now - t0Dv) / 1000)}s`);
+      }, 1000);
       try {
         for (let i = 0; i < list.length; i++) {
           if (stop) { log('⛔ Đã dừng.'); break; }
           const x = list[i];
-          status(`Đang chốt ${i + 1}/${list.length}: ${x.j.bn.TENBENHNHAN}`);
+          dangChot = `Đang chốt ${i + 1}/${list.length}: ${x.j.bn.TENBENHNHAN}`;
+          status(dangChot);
           prog(i, list.length + saiTen.length, 'Chốt - dịch vụ');
           log(`${i + 1}. ${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${hm(x.bd)}-${hm(x.kt)} · ${shortName(x.p)}${x.may !== '0' ? ' · ' + ((mayList().find(m => m.id === x.may) || {}).ten || x.may) : ''}`);
+          hanChot = Date.now() + HAN_MS; t0Dv = Date.now(); B('ghi cột Kết quả');
           try {
             // Ghi cột Kết quả TRƯỚC: lệnh ghi Kết quả của HIS đặt lại giờ BĐ = giờ hiện tại -> chốt (lưu giờ) phải làm sau
             await ghiDaThucHien(x.j, log).catch(e => log('  ⚠ Cột Kết quả: ' + e.message));
@@ -1839,13 +1865,18 @@
             x.ck = false; x.doneNow = true;
             day.done.push(Object.assign({}, x.j, { p: x.p, may: x.may, bd: x.bd, kt: x.kt }));
             await luuNgayThPhieu(x.j, day, log).catch(e => log('  ⚠ ' + e.message));
+            hanChot = 0;
+            await closePopup().catch(() => {});
+            if (shown($id('dialog_capnhatketquattpt'))) $id('bt_ttpt_dong')?.click();
           } catch (e) {
+            hanChot = 0; // để dọn dẹp (đóng thông báo / hộp kết quả) không bị ném lỗi quá hạn
             sum.err++; log('  ❌ ' + e.message);
             await closePopup().catch(() => {});
             if (shown($id('dialog_capnhatketquattpt'))) $id('bt_ttpt_dong')?.click();
             if (e.message === 'Đã dừng') break;
           }
         }
+        hanChot = 0; dangChot = '';
         // Ca đã chốt từ trước (VD lần chạy trước bị ngắt) còn sai tên thủ thuật viên -> lưu lại tên đúng
         let stOk = 0, stN = 0;
         if (saiTen.length && !stop) {
@@ -1865,7 +1896,7 @@
         notify(loi ? `Xong: ${tb}, ${loi} lỗi - xem nhật ký` : `Xong: ${tb}`, !loi && !stop);
         plan = plan.filter(x => !x.doneNow);
         renderList();
-      } finally { running = false; busyUi(false); status(''); }
+      } finally { clearInterval(hb); hanChot = 0; running = false; busyUi(false); status(''); }
     });
 
     $('.ct-x').addEventListener('click', () => { panel.style.display = 'none'; });
