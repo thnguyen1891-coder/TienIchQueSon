@@ -82,7 +82,7 @@
   };
   const guard = on => {
     dangChay = !!on;
-    if (on) patchAjax();
+    if (on) { patchAjax(); try { patchGrid(); } catch (_) {} }
     if (on) {
       window.alert = m => { bao('alert', m); };
       window.confirm = m => { bao('confirm', m); return false; };
@@ -93,7 +93,37 @@
     const d = e.data;
     if (e.source === window && d && d.__chotTtpt === 'guard') guard(!!d.on);
   });
-  patchIsExists();
-  window.addEventListener('load', patchIsExists);
-  setInterval(patchIsExists, 20000);
+  // DS bệnh nhân (list_benhnhan): gridComplete của HIS tô màu từng dòng, MỖI dòng gọi jqGrid('getRowData') (đọc lại
+  // TOÀN BỘ lưới) 3-4 lần -> O(n²): 88 BN mất ~5 giây, máy yếu ~30 giây, trang đứng hẳn mỗi lần "Làm mới" (chốt hàng
+  // loạt làm mới DS nhiều lần mỗi dịch vụ -> "treo"). Trong lúc gridComplete chạy: getRowData() không tham số trả bản
+  // đọc 1 lần (gridComplete chỉ đổi màu, không đổi dữ liệu) -> ~0,2 giây, màu tô y hệt (đã so 81 dòng).
+  let rdCache = null;
+  const patchGrid = () => {
+    const $ = window.jQuery;
+    if (!$ || !$.fn || !$.fn.jqGrid || typeof $.fn.jqGrid.getRowData !== 'function') return;
+    if (!$.fn.jqGrid.getRowData.__bhyt) {
+      const g0 = $.fn.jqGrid.getRowData;
+      const fast = function (rowid) {
+        if (rowid === undefined && rdCache && this[0] === rdCache.el) return rdCache.data;
+        return g0.apply(this, arguments);
+      };
+      fast.__bhyt = true; fast.__goc = g0;
+      $.fn.jqGrid.getRowData = fast;
+      if ($.fn.getRowData === g0) $.fn.getRowData = fast;
+    }
+    const el = document.getElementById('list_benhnhan');
+    if (!el || !el.p || typeof el.p.gridComplete !== 'function' || el.p.gridComplete.__bhyt) return;
+    const o = el.p.gridComplete, g0 = $.fn.jqGrid.getRowData.__goc || $.fn.jqGrid.getRowData;
+    const gc = function () {
+      try { rdCache = { el: this, data: g0.call($(this)) }; } catch (_) { rdCache = null; }
+      try { return o.apply(this, arguments); } finally { rdCache = null; }
+    };
+    gc.__bhyt = true;
+    el.p.gridComplete = gc;
+  };
+  const patchAll = () => { patchIsExists(); try { patchGrid(); } catch (_) {} };
+  patchAll();
+  window.addEventListener('load', patchAll);
+  setTimeout(patchAll, 3000);
+  setInterval(patchAll, 20000);
 })();
