@@ -6,8 +6,16 @@
 // Nạp ở cả 2 "world" (trang HIS = MAIN, tiện ích = ISOLATED), mọi iframe, trước mọi script khác.
 // Không tạo được Worker (VD trang chặn) -> giữ nguyên hẹn giờ gốc, không ảnh hưởng gì.
 // Số phiên bản tiện ích -> <html data-bhyt-ver="2.4.xx">: script MAIN world (không gọi được chrome.runtime) đọc để hiện trên bảng
+// Lúc document_start trang có thể CHƯA có thẻ <html> (document.documentElement = null) -> ghi lại khi DOM sẵn sàng.
 try {
-  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest) document.documentElement.dataset.bhytVer = chrome.runtime.getManifest().version;
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest) {
+    const v = chrome.runtime.getManifest().version;
+    const ghi = () => { const h = document.documentElement; if (h && h.dataset.bhytVer !== v) h.dataset.bhytVer = v; };
+    ghi();
+    document.addEventListener('readystatechange', ghi);
+    document.addEventListener('DOMContentLoaded', ghi);
+    window.addEventListener('load', ghi);
+  }
 } catch (_) {}
 (function () {
   'use strict';
