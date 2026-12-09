@@ -23,13 +23,19 @@
         const html = String(d.html || '');
         if (ta) ta.value = html;
         if (!ed) { reply({ ok: !!ta, html, err: ta ? '' : 'Không thấy ô trình tự' }); return; }
-        ed.setData(html, {
-          callback: () => {
-            try { ed.updateElement(); } catch (_) {}
-            if (ta) ta.value = html;
-            reply({ ok: true, html: ed.getData() });
-          }
-        });
+        // CKEditor chưa sẵn sàng (status "unloaded"/"loaded" - hộp kết quả vừa mở, HIS chậm) thì setData KHÔNG gọi callback
+        // -> trước đây tiện ích chờ hết 5 giây mỗi lần ("Không gọi được ô soạn thảo"). Trả lời sau tối đa 1,5 giây.
+        let xong = false;
+        const tl = () => {
+          if (xong) return; xong = true;
+          try { if (ed.status === 'ready') ed.updateElement(); } catch (_) {}
+          if (ta) ta.value = html;
+          // đọc lại thật từ ô soạn thảo (không giả định đã điền) - chotttpt.js kiểm tra rồi thử lại nếu trống
+          let h = ''; try { h = ed.getData(); } catch (_) {}
+          reply({ ok: true, html: h, notReady: ed.status !== 'ready' });
+        };
+        setTimeout(tl, 1500);
+        ed.setData(html, { callback: tl });
       }
     } catch (err) { reply({ ok: false, err: String(err && err.message || err) }); }
   });
