@@ -112,7 +112,7 @@
     panel.style.cssText = 'position:fixed;right:16px;top:70px;width:560px;max-height:82vh;overflow:auto;z-index:99999;background:#fff;border:1px solid #c9d6e5;border-radius:10px;box-shadow:0 10px 40px rgba(10,40,90,.3);font-size:13px;color:#13293d';
     panel.innerHTML = `
       <div style="background:#0a3f72;color:#fff;padding:9px 12px;border-radius:10px 10px 0 0;display:flex;justify-content:space-between;align-items:center">
-        <b>Cấu hình SmartCA hàng loạt <small style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></b><span class="bhyt-sca-x" style="cursor:pointer;font-size:16px">✕</span></div>
+        <b>Cấu hình SmartCA hàng loạt <small class="bhyt-ver-tag" style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></b><span class="bhyt-sca-x" style="cursor:pointer;font-size:16px">✕</span></div>
       <div style="padding:12px">
         <div style="background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;padding:7px 9px;border-radius:6px;margin-bottom:9px;line-height:1.4">
           Chữ ký số có giá trị pháp lý. File gồm mật khẩu + TOTP chỉ dùng tại máy này, không được lưu lại. Hãy bấm <b>Chạy thử 1 người</b> và kiểm tra trước khi chạy tất cả.</div>

@@ -10,7 +10,7 @@
   window.__bhytEmrBatch = true;
 
   // số phiên bản tiện ích (bg_timer.js ghi vào <html data-bhyt-ver>) hiện cạnh tiêu đề bảng
-  const verTag = () => `<small style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small>`;
+  const verTag = () => `<small class="bhyt-ver-tag" style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small>`;
   const MAX_PER_SEND = 10;   // giới hạn của HIS
   const POLL_MS = 20000;     // chu kỳ kiểm tra hồ sơ đã gửi đủ chưa
   const sleep = ms => new Promise(r => setTimeout(r, ms));

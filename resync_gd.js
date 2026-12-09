@@ -346,7 +346,7 @@
     const box = document.createElement('div');
     box.id = 'bhyt-rs-gd';
     box.innerHTML = `
-      <div class="rs-h">🔁 Đồng bộ lại hồ sơ (B2 xóa HS cũ · B4 kiểm tra đã lên cổng) <small style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></div>
+      <div class="rs-h">🔁 Đồng bộ lại hồ sơ (B2 xóa HS cũ · B4 kiểm tra đã lên cổng) <small class="bhyt-ver-tag" style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></div>
       <div class="rs-b">
         <div>Xóa trên cổng các hồ sơ lấy từ checkxml, chỉ khi khớp đúng <b>Họ tên + Ngày ra + Loại KCB</b>. Tool tự đặt kỳ quyết toán = tháng ngày ra, Trạng thái HS <b>Hồ sơ đúng</b>, Trạng thái TT <b>Chưa đề nghị thanh toán</b>. Không thấy thì tìm ở <b>Đã đề nghị thanh toán</b>: có -> không đẩy lại XML; không có -> vẫn ký đẩy lại.</div>
         <button type="button" class="rs-dry">🔎 Chạy thử (chỉ tìm)</button>

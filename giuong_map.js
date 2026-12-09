@@ -873,7 +873,7 @@
 
     const panel = document.createElement('div');
     panel.id = 'bhyt-gm-panel';
-    panel.innerHTML = `<div class="gm-head"><span class="gm-title">🛏 Sơ đồ giường khoa <small style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></span><span class="gm-pills"></span><span class="gm-sp"></span>
+    panel.innerHTML = `<div class="gm-head"><span class="gm-title">🛏 Sơ đồ giường khoa <small class="bhyt-ver-tag" style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></span><span class="gm-pills"></span><span class="gm-sp"></span>
         <button type="button" class="gm-reload">↻ Tải lại</button><button type="button" class="gm-x">✕ Đóng</button></div>
       <div class="gm-body"><div class="gm-load">Đang tải…</div></div>`;
     document.body.appendChild(panel);

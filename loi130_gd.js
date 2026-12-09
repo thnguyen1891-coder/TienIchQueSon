@@ -133,7 +133,7 @@
     const box = document.createElement('div');
     box.id = 'bhyt-loi130';
     box.innerHTML = `
-      <div class="l-h">🔎 Hồ sơ gửi lỗi lên cổng (chỉ đọc) <small style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></div>
+      <div class="l-h">🔎 Hồ sơ gửi lỗi lên cổng (chỉ đọc) <small class="bhyt-ver-tag" style="font-weight:normal;opacity:.75">v${String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.?]/g, '')}</small></div>
       <div class="l-b">
         <div>Chọn <b>Từ ngày - Đến ngày</b> trên trang rồi bấm Quét. Tool lọc các mã có <b>Tổng số hồ sơ gửi lỗi &gt; 0</b>, đọc chi tiết từng lỗi và ghép họ tên từ log HIS.</div>
         <button type="button" class="l-go">🔎 Quét hồ sơ lỗi</button>

@@ -7,14 +7,31 @@
 // Không tạo được Worker (VD trang chặn) -> giữ nguyên hẹn giờ gốc, không ảnh hưởng gì.
 // Số phiên bản tiện ích -> <html data-bhyt-ver="2.4.xx">: script MAIN world (không gọi được chrome.runtime) đọc để hiện trên bảng
 // Lúc document_start trang có thể CHƯA có thẻ <html> (document.documentElement = null) -> ghi lại khi DOM sẵn sàng.
+// Thêm đường hỏi-đáp qua postMessage: MAIN gửi {__bhytVerReq}, ISOLATED trả {__bhytVerRes: v}; MAIN ghi lại
+// <html data-bhyt-ver> và điền mọi thẻ .bhyt-ver-tag còn "v?" (bảng dựng trước khi biết số phiên bản).
 try {
-  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest) {
+  const coChrome = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest;
+  const ghi = v => {
+    const h = document.documentElement;
+    if (v && h && h.dataset.bhytVer !== v) h.dataset.bhytVer = v;
+    if (v) document.querySelectorAll('.bhyt-ver-tag').forEach(t => { if (t.textContent !== 'v' + v) t.textContent = 'v' + v; });
+  };
+  if (coChrome) {
+    // ISOLATED world
     const v = chrome.runtime.getManifest().version;
-    const ghi = () => { const h = document.documentElement; if (h && h.dataset.bhytVer !== v) h.dataset.bhytVer = v; };
-    ghi();
-    document.addEventListener('readystatechange', ghi);
-    document.addEventListener('DOMContentLoaded', ghi);
-    window.addEventListener('load', ghi);
+    const tl = () => { ghi(v); try { window.postMessage({ __bhytVerRes: v }, '*'); } catch (_) {} };
+    ghi(v);
+    window.addEventListener('message', e => { if (e.source === window && e.data && e.data.__bhytVerReq) tl(); });
+    document.addEventListener('readystatechange', tl);
+    window.addEventListener('load', tl);
+  } else if (!window.__bhytVerMain) {
+    // MAIN world
+    window.__bhytVerMain = true;
+    window.addEventListener('message', e => { if (e.source === window && e.data && e.data.__bhytVerRes) ghi(String(e.data.__bhytVerRes).replace(/[^\d.]/g, '')); });
+    const hoi = () => { try { window.postMessage({ __bhytVerReq: 1 }, '*'); } catch (_) {} };
+    document.addEventListener('DOMContentLoaded', hoi);
+    window.addEventListener('load', hoi);
+    setTimeout(hoi, 3000);
   }
 } catch (_) {}
 (function () {
