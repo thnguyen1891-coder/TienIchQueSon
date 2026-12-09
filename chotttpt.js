@@ -273,7 +273,12 @@
     await Promise.all(Array.from({ length: 6 }, worker));
     const byCd = (a, b) => (a.cd ?? 0) - (b.cd ?? 0) || String(a.bn.TENBENHNHAN).localeCompare(String(b.bn.TENBENHNHAN));
     items.sort(byCd); done.sort(byCd);
-    return { iso, dmy, items, done };
+    // Phiếu "treo": mọi dịch vụ đã có kết quả (giờ KT) nhưng phiếu vẫn ở DS CHƯA thực hiện = chưa "Lưu thông tin"
+    // (lần chạy trước bị ngắt / lỗi đúng bước đó) -> HIS chưa coi là đã làm. Sửa = Lưu thông tin với giờ BĐ sớm nhất ĐÃ LƯU.
+    const sp1 = new Set(ds1.map(r => r.SO_PHIEU));
+    const treo = [...new Set(ds0.filter(keep).map(r => r.SO_PHIEU))]
+      .filter(sp => !sp1.has(sp) && !items.some(i => i.bn.SO_PHIEU === sp) && done.some(d => d.bn.SO_PHIEU === sp && d.bd != null));
+    return { iso, dmy, items, done, treo };
   }
 
   // ---- Giờ Y LỆNH của bác sĩ (CHECKXML R-XML-CROSS-PT-004: đang làm thủ thuật cho BN A thì không được
@@ -1316,6 +1321,24 @@
       document.body.appendChild(t);
       setTimeout(() => t.remove(), ok ? 5000 : 10000);
     };
+    // Lịch đã xếp (người/máy/giờ) của từng dịch vụ, lưu trên máy theo ngày: lần chạy bị ngắt / dịch vụ lỗi ->
+    // "Tải DS" lại thì các dịch vụ còn chưa chốt lấy lại ĐÚNG giờ đã xếp ban đầu (không xếp lại giờ mới).
+    const LICH_KEY = 'chotTtptLich';
+    const lichKey = j => `${j.bn.SO_PHIEU}|${j.madv}`;
+    const docLich = iso => new Promise(res => { try { chrome.storage.local.get(LICH_KEY, r => res(((r && r[LICH_KEY]) || {})[iso] || {})); } catch (_) { res({}); } });
+    const luuLich = () => {
+      if (!day) return;
+      const m = {};
+      for (const x of plan) if (x.bd != null && x.p && !x.err) m[lichKey(x.j)] = { p: x.p, may: x.may, bd: x.bd, kt: x.kt };
+      try {
+        chrome.storage.local.get(LICH_KEY, r => {
+          const all = (r && r[LICH_KEY]) || {};
+          all[day.iso] = Object.assign(all[day.iso] || {}, m);
+          Object.keys(all).sort().slice(0, -10).forEach(k => delete all[k]); // giữ 10 ngày gần nhất
+          chrome.storage.local.set({ [LICH_KEY]: all });
+        });
+      } catch (_) {}
+    };
     let armed = 0;
     const disarm = () => { if (!armed) return; armed = 0; $('.ct-go').textContent = 'Chốt'; $('.ct-go').classList.remove('armed'); status(''); };
     const huyPick = new Set(); // SO_PHIEU các ca đã chốt đang tick để hủy
@@ -1524,7 +1547,9 @@
     const renderList = () => {
       if (!day) { $('.ct-list').innerHTML = '<div class="ct-muted">Chọn ngày rồi bấm "Tải DS".</div>'; return; }
       const rows = filtered(), dn = doneList();
-      $('.ct-list').innerHTML = rows.length || dn.length ? `<table class="ct-tb"><tr><th></th><th>Bệnh nhân</th><th>Dịch vụ</th><th>Chỉ định</th><th>Người làm</th><th>Máy</th><th>BĐ - KT</th></tr>
+      const nTreo = (day.treo || []).filter(sp => { const d = day.done.find(x => x.bn.SO_PHIEU === sp); return d && inKhoa({ j: d }); }).length;
+      const treoTr = nTreo ? `<tr class="ct-sec" style="background:#fdecea;color:#b71c1c"><td colspan="7">⚠ ${nTreo} phiếu đã chốt hết dịch vụ nhưng chưa "Lưu thông tin" (HIS vẫn để ở DS chưa thực hiện) - bấm "Chốt" để lưu lại, giữ giờ đã chốt${showDone() ? '' : '. Tick "Hiện ca đã chốt" để xem'}</td></tr>` : '';
+      $('.ct-list').innerHTML = rows.length || dn.length || nTreo ? `<table class="ct-tb"><tr><th></th><th>Bệnh nhân</th><th>Dịch vụ</th><th>Chỉ định</th><th>Người làm</th><th>Máy</th><th>BĐ - KT</th></tr>${treoTr}
         ${rows.length ? rows.map(([x, i]) => fmtRow(x, i)).join('') : '<tr><td></td><td colspan="6" class="ct-muted">Không có dịch vụ chưa chốt.</td></tr>'}
         ${dn.length ? `<tr class="ct-sec"><td colspan="7">✔ Đã chốt: ${dn.length} dịch vụ (tick ô đầu dòng để Hủy kết quả)</td></tr>${dn.map(([j, k]) => fmtDone(j, k)).join('')}` : ''}</table>`
         : `<div class="ct-muted">Không có dịch vụ chưa chốt.${day.done.length && !showDone() ? ' Tick "Hiện ca đã chốt" để xem lại ' + day.done.length + ' ca đã chốt.' : ''}</div>`;
@@ -1537,7 +1562,9 @@
       const di = doneIssues(iss);
       panel.querySelectorAll('.ct-msg').forEach(tr => {
         if (tr.dataset.dm != null) {
-          const m = [...new Set(di.get(day.done[+tr.dataset.dm]) || [])];
+          const dd = day.done[+tr.dataset.dm];
+          const m = [...new Set(di.get(dd) || [])];
+          if ((day.treo || []).includes(dd.bn.SO_PHIEU)) m.unshift('Phiếu chưa "Lưu thông tin" - HIS vẫn để ở DS chưa thực hiện -> bấm "Chốt" để lưu lại (giữ giờ đã chốt)');
           tr.cells[1].textContent = m.join(' · ');
           tr.style.display = m.length ? '' : 'none';
           tr.previousElementSibling.classList.toggle('bad', !!m.length);
@@ -1579,6 +1606,7 @@
         x.bd = m; x.kt = m + (x.rule ? x.rule.dur : 15); x.err = '';
         e.target.nextSibling.textContent = ' ' + hm(x.kt);
       }
+      if (!e.target.classList.contains('ct-ck')) luuLich(); // sửa tay người/máy/giờ -> nhớ lịch mới
       showIssues(); count(); disarm();
     });
 
@@ -1610,6 +1638,23 @@
           catch (e) { log('⚠ Tự học từ lịch sử: ' + e.message); }
         }
         plan = day.items.map(j => ({ j, rule: ruleOf(j.ten), p: '', may: j.mayHis, bd: null, kt: null, ck: false }));
+        // dịch vụ đã xếp lịch ở lần chạy trước mà chưa chốt được (bị ngắt / lỗi) -> lấy lại đúng người/máy/giờ đã xếp
+        {
+          const cu = await docLich(iso);
+          const lai = [];
+          for (const x of plan) {
+            const s = cu[lichKey(x.j)];
+            if (s && s.bd != null && s.p) { Object.assign(x, { p: s.p, may: s.may || x.may, bd: s.bd, kt: s.kt, ck: true, luu: true }); lai.push(x); }
+          }
+          if (lai.length) {
+            log(`↺ ${lai.length} dịch vụ đã xếp lịch ở lần chạy trước nhưng CHƯA chốt được - giữ nguyên giờ đã xếp, đã tick sẵn (bấm "Chốt" để chốt lại):`);
+            lai.forEach(x => log(`   · ${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${hm(x.bd)}-${hm(x.kt)} · ${shortName(x.p)}`));
+          }
+        }
+        if (day.treo.length) {
+          log(`⚠ ${day.treo.length} phiếu đã chốt HẾT dịch vụ nhưng chưa "Lưu thông tin" (HIS vẫn để ở DS chưa thực hiện) - bấm "Chốt" để lưu lại với giờ đã chốt:`);
+          day.treo.forEach(sp => { const ds = day.done.filter(d => d.bn.SO_PHIEU === sp); log(`   · ${ds[0].bn.TENBENHNHAN} (phiếu ${sp}): ${ds.map(d => `${d.ten} ${hm(Math.floor(d.bd))}`).join(', ')}`); });
+        }
         const kh = new Set([...day.items, ...day.done].map(j => j.bn.TENKHOA).filter(Boolean));
         const cur = $('.ct-khoa').value || khoaSaved || ([...kh].find(k => /y học cổ truyền/i.test(k)) || '');
         $('.ct-khoa').innerHTML = '<option value="">(tất cả)</option>' + [...kh].sort().map(k => `<option value="${esc(k)}"${k === cur ? ' selected' : ''}>${esc(k)}</option>`).join('');
@@ -1642,7 +1687,11 @@
       if (!day) { status('Bấm "Tải DS" trước.'); return; }
       const picked = plan.filter(x => x.ck);
       if (!picked.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
-      const res = schedule(day, picked.map(x => x.j));
+      // dịch vụ lấy lại lịch của lần chạy trước (x.luu) GIỮ NGUYÊN giờ: coi như ca đã có để xếp các dịch vụ khác tránh ra
+      const giu = picked.filter(x => x.luu && x.bd != null && x.p);
+      const moi = picked.filter(x => !giu.includes(x));
+      const dayX = giu.length ? Object.assign({}, day, { done: [...day.done, ...giu.map(x => Object.assign({}, x.j, { p: x.p, may: x.may, bd: x.bd, kt: x.kt }))] }) : day;
+      const res = moi.length ? schedule(dayX, moi.map(x => x.j)) : [];
       const we = isWeekend(day.iso);
       for (const r of res) {
         const x = plan.find(y => y.j === r.j);
@@ -1660,8 +1709,9 @@
           return `${hm(s)}-${hm(s + rr.dur)}: ${c + n}/${rr.me}${n ? ` (xếp mới ${n})` : ''}`;
         }).join(' · '));
       }
+      luuLich();
       const bad = res.filter(r => r.err).length;
-      status(`Đã xếp ${res.length - bad}/${res.length} dịch vụ${bad ? ` · ${bad} không xếp được (dòng đỏ)` : ''}. Xem lại, sửa nếu cần rồi bấm "Chốt".`);
+      status(`Đã xếp ${res.length - bad}/${res.length} dịch vụ${bad ? ` · ${bad} không xếp được (dòng đỏ)` : ''}${giu.length ? ` · giữ nguyên giờ ${giu.length} dịch vụ đã xếp ở lần chạy trước` : ''}. Xem lại, sửa nếu cần rồi bấm "Chốt".`);
       notify(bad ? `Xếp lịch: ${res.length - bad}/${res.length} dịch vụ, ${bad} không xếp được (dòng đỏ)` : `Xếp lịch thành công ${res.length} dịch vụ`, !bad);
     });
 
@@ -1829,14 +1879,18 @@
       const loc = low($('.ct-find').value || '').trim();
       const suaCa = list.length ? [] : caCanSua(day, loc, $('.ct-khoa').value);
       const saiTen = saiTenList(day).filter(d => !suaCa.some(e => e.d === d));
-      if (!list.length && !saiTen.length && !suaCa.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
+      // phiếu đã chốt hết dịch vụ nhưng chưa "Lưu thông tin" (vẫn ở DS chưa thực hiện) -> lưu lại với giờ đã chốt
+      const kh0 = $('.ct-khoa').value;
+      const treo = (day.treo || []).map(sp => day.done.find(d => d.bn.SO_PHIEU === sp)).filter(d => d && (!kh0 || d.bn.TENKHOA === kh0) && (!loc || low(d.bn.TENBENHNHAN).includes(loc)));
+      if (!list.length && !saiTen.length && !suaCa.length && !treo.length) { status('Tick chọn dịch vụ cần chốt.'); return; }
       if (list.some(x => x.bd == null)) { status('Có dịch vụ chưa xếp giờ - bấm "Xếp lịch" trước.'); return; }
       const iss = showIssues();
       const bad = list.filter(x => x.err || iss.get(x) || !x.p);
       if (bad.length) { status(`Còn ${bad.length} dịch vụ lỗi (dòng đỏ) - sửa hoặc bỏ tick rồi chốt lại.`); return; }
       if (!armed || Date.now() - armed > 10000) {
         armed = Date.now();
-        $('.ct-go').textContent = list.length ? `Bấm lần nữa: chốt ${list.length} dịch vụ` : `Bấm lần nữa: sửa ${saiTen.length + suaCa.length} ca đã chốt`;
+        $('.ct-go').textContent = list.length ? `Bấm lần nữa: chốt ${list.length} dịch vụ${treo.length ? ` + ${treo.length} phiếu chưa Lưu thông tin` : ''}`
+          : `Bấm lần nữa: sửa ${saiTen.length + suaCa.length + treo.length} ca/phiếu đã chốt`;
         $('.ct-go').classList.add('armed');
         status(`Chốt ${list.length} dịch vụ ngày ${day.dmy}: mỗi dịch vụ chọn BN -> Lưu máy -> mở kết quả -> điền giờ BĐ/KT + Bác sĩ TTPT -> Lưu; chốt hết phiếu thì lưu Ngày thực hiện ngoài = giờ BĐ sớm nhất.\nBấm lại nút trong 10 giây để bắt đầu.`);
         return;
@@ -1844,6 +1898,7 @@
       disarm();
       running = true; stop = false; busyUi(true); $('.ct-log').innerHTML = '';
       const sum = { ok: 0, err: 0 };
+      const canLai = []; // dịch vụ / phiếu lỗi trong lần chạy này -> tổng kết cuối để người dùng chạy lại
       // Nhịp tim mỗi giây: hiện bước + số giây đang chờ; khoảng cách 2 nhịp > 15 giây = trang/Chrome bị dừng
       // (tab bị ẩn/thu nhỏ -> Chrome làm chậm, hoặc HIS khóa trang) -> ghi log để biết nguyên nhân treo
       const HAN_MS = 4 * 60000;
@@ -1879,19 +1934,51 @@
             sum.ok++;
             x.ck = false; x.doneNow = true;
             day.done.push(Object.assign({}, x.j, { p: x.p, may: x.may, bd: x.bd, kt: x.kt }));
-            await luuNgayThPhieu(x.j, day, log).catch(e => log('  ⚠ ' + e.message));
+            await luuNgayThPhieu(x.j, day, log).catch(e => {
+              log('  ⚠ ' + e.message);
+              if (!/Không thấy phiếu|Không chọn được phiếu/.test(e.message)) canLai.push(`${x.j.bn.TENBENHNHAN}: chưa Lưu thông tin phiếu (${e.message})`);
+              // lỗi khi đang lưu (phiếu đã chốt hết) -> đánh dấu phiếu "treo" để lần bấm Chốt sau lưu lại
+              day.treo = day.treo || [];
+              if (!day.treo.includes(x.j.bn.SO_PHIEU)) day.treo.push(x.j.bn.SO_PHIEU);
+            });
             hanChot = 0;
             await closePopup().catch(() => {});
             if (shown($id('dialog_capnhatketquattpt'))) $id('bt_ttpt_dong')?.click();
           } catch (e) {
             hanChot = 0; // để dọn dẹp (đóng thông báo / hộp kết quả) không bị ném lỗi quá hạn
             sum.err++; log('  ❌ ' + e.message);
+            canLai.push(`${x.j.bn.TENBENHNHAN} · ${x.j.ten} · ${hm(x.bd)}-${hm(x.kt)}: ${e.message}`);
             await closePopup().catch(() => {});
             if (shown($id('dialog_capnhatketquattpt'))) $id('bt_ttpt_dong')?.click();
             if (e.message === 'Đã dừng') break;
           }
         }
         hanChot = 0; dangChot = '';
+        // Phiếu đã chốt hết dịch vụ nhưng chưa "Lưu thông tin" (lần chạy trước bị ngắt) -> lưu Ngày thực hiện = giờ BĐ
+        // sớm nhất ĐÃ LƯU trên HIS (đúng lịch đã xếp), rồi sửa lại tên thủ thuật viên nếu HIS đổi
+        let trOk = 0;
+        for (const [k, d0] of treo.entries()) {
+          if (stop) break;
+          const sp = d0.bn.SO_PHIEU;
+          prog(k, treo.length, 'Chốt - phiếu chưa Lưu thông tin');
+          const ds = day.done.filter(d => d.bn.SO_PHIEU === sp && d.bd != null);
+          dangChot = `Lưu thông tin phiếu ${k + 1}/${treo.length}: ${d0.bn.TENBENHNHAN}`;
+          log(`🔧 ${d0.bn.TENBENHNHAN}: đã chốt hết ${ds.length} dịch vụ (${ds.map(d => `${d.ten} ${hm(Math.floor(d.bd))}`).join(', ')}) nhưng phiếu chưa "Lưu thông tin" -> lưu lại`);
+          hanChot = Date.now() + HAN_MS; t0Dv = Date.now(); B('lưu Ngày thực hiện phiếu');
+          try {
+            await luuNgayThPhieu(d0, day, log);
+            trOk++; day.treo = day.treo.filter(s => s !== sp);
+          } catch (e) {
+            log('  ❌ ' + e.message);
+            canLai.push(`${d0.bn.TENBENHNHAN}: chưa Lưu thông tin phiếu (${e.message})`);
+          } finally {
+            hanChot = 0;
+            await closePopup().catch(() => {});
+            if (shown($id('dialog_capnhatketquattpt'))) $id('bt_ttpt_dong')?.click();
+          }
+        }
+        if (treo.length) log(`—— Phiếu chưa Lưu thông tin: ✔ ${trOk}/${treo.length}`);
+        dangChot = '';
         // Ca đã chốt từ trước (VD lần chạy trước bị ngắt) còn sai tên thủ thuật viên -> lưu lại tên đúng
         let stOk = 0, stN = 0;
         if (saiTen.length && !stop) {
@@ -1906,8 +1993,12 @@
         }
         progEnd(stop ? 'Đã dừng' : 'Chốt xong');
         if (list.length) log(`—— Kết quả: ✅ ${sum.ok} | ❌ ${sum.err}`);
-        const loi = sum.err + (stN - stOk) + (suaCa.length - scOk);
-        const tb = [list.length ? `${sum.ok} chốt thành công` : '', stN ? `${stOk}/${stN} ca sửa tên` : '', suaCa.length ? `${scOk}/${suaCa.length} ca sửa giờ/Kết quả` : ''].filter(Boolean).join(', ');
+        if (canLai.length) {
+          log(`📋 CẦN CHẠY LẠI ${canLai.length} mục (bấm "Chốt" lần nữa - dịch vụ lỗi vẫn tick sẵn, GIỮ NGUYÊN giờ đã xếp; tải lại trang thì bấm "Tải DS" rồi "Chốt"):`);
+          canLai.forEach(t => log('   · ' + t));
+        }
+        const loi = sum.err + (stN - stOk) + (suaCa.length - scOk) + (treo.length - trOk);
+        const tb = [list.length ? `${sum.ok} chốt thành công` : '', treo.length ? `${trOk}/${treo.length} phiếu Lưu thông tin` : '', stN ? `${stOk}/${stN} ca sửa tên` : '', suaCa.length ? `${scOk}/${suaCa.length} ca sửa giờ/Kết quả` : ''].filter(Boolean).join(', ');
         notify(loi ? `Xong: ${tb}, ${loi} lỗi - xem nhật ký` : `Xong: ${tb}`, !loi && !stop);
         plan = plan.filter(x => !x.doneNow);
         renderList();

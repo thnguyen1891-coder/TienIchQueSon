@@ -55,3 +55,12 @@ Chỉ lấy ca của khoa đang chọn (2.4.65).
 - Phiếu điều trị đã ký số thì không sửa được ca -> người dùng phải hủy ký trước.
 - Chạy sửa hàng loạt lâu, trang HIS có thể treo -> mở lại trang, Tải DS, chạy tiếp (đã sửa thì không còn trong danh sách).
 - Ca sắc thuốc 11:55 thiếu máy cứ phát sinh thêm: dấu hiệu có máy trạm khác chốt bằng bản cũ.
+
+## Treo khi chốt hàng loạt (2.4.76 - 2.4.84)
+
+- `luuNguoiDocKetQua()` (sau Lưu kết quả / Lưu thông tin) = `$.ajax` **async:false** tới `update-thong-tin-theo-benh-nhan` -> khóa cả trang khi máy chủ chậm. Lúc tiện ích chạy, `chotttpt_main.js` chuyển sang chạy nền (timeout 20s).
+- `gridComplete` của `list_benhnhan` gọi `jqGrid('getRowData')` (cả lưới) nhiều lần MỖI dòng -> O(n²), 88 BN ~5s, máy yếu 30s+ mỗi lần "Làm mới". `chotttpt_main.js` cache getRowData trong gridComplete (màu tô y hệt).
+- Tab ẩn / thu nhỏ / bị che kín: Chrome cho trang ngủ -> giữ Web Lock lúc chạy; vẫn nên để cửa sổ HIS hiện.
+- Hạn 4 phút / dịch vụ (không tính lúc trang ngủ); nhịp tim hiện bước + giây; bảng hiện số phiên bản.
+- Lịch đã xếp lưu `chrome.storage.local.chotTtptLich[iso]["SO_PHIEU|MA_DV"]` -> Tải DS lại thì dịch vụ chưa chốt lấy lại đúng giờ cũ (tick sẵn), Xếp lịch giữ nguyên các dòng đó.
+- Phiếu "treo" = mọi dịch vụ có kết quả nhưng phiếu vẫn ở DS chưa thực hiện (chưa Lưu thông tin) -> `day.treo`, dòng đỏ; bấm Chốt -> `luuNgayThPhieu` với giờ BĐ sớm nhất đã lưu. Cuối đợt có mục "📋 CẦN CHẠY LẠI".
