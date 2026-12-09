@@ -55,7 +55,28 @@
   // confirm trả về false (= Hủy) cho an toàn: không tự đồng ý thao tác nào ngoài ý muốn.
   const goc = { alert: window.alert, confirm: window.confirm, prompt: window.prompt };
   const bao = (k, m) => { try { window.postMessage({ __chotTtptDlg: { k, m: String(m == null ? '' : m).slice(0, 300) } }, '*'); } catch (_) {} };
+  // Sau mỗi lần Lưu kết quả / Lưu thông tin, HIS gọi luuNguoiDocKetQua() = $.ajax ĐỒNG BỘ (async:false) tới
+  // 'update-thong-tin-theo-benh-nhan' (kết quả chỉ console.log). Máy chủ chậm/không trả lời -> CẢ TRANG đứng
+  // (không timer, không nút Dừng) => chốt hàng loạt treo ở dịch vụ bất kỳ. Khi tiện ích đang chạy: chuyển các lệnh
+  // đồng bộ mà HIS không dùng kết quả sang chạy nền, tối đa 20 giây.
+  const NEN = /^(update-thong-tin-theo-benh-nhan)(\?|$)/;
+  let dangChay = false;
+  const patchAjax = () => {
+    const $ = window.jQuery;
+    if (!$ || !$.ajax || $.ajax.__bhyt) return;
+    const goc = $.ajax;
+    const fn = function (url, opt) {
+      const o = typeof url === 'object' ? url : opt;
+      const u = String((o && o.url) || (typeof url === 'string' ? url : '') || '');
+      if (dangChay && o && o.async === false && NEN.test(u)) { o.async = true; if (!o.timeout) o.timeout = 20000; }
+      return goc.apply(this, arguments);
+    };
+    fn.__bhyt = true;
+    $.ajax = fn;
+  };
   const guard = on => {
+    dangChay = !!on;
+    if (on) patchAjax();
     if (on) {
       window.alert = m => { bao('alert', m); };
       window.confirm = m => { bao('confirm', m); return false; };
