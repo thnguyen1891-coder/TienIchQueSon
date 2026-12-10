@@ -60,7 +60,7 @@
     GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', tpl: 'sign' },
     // Con dấu đơn vị (vai trò "C1. CON DẤU", mẫu chữ ký là hình con dấu): đổi cỡ cho TRÒN (theo tỉ lệ ảnh dấu,
     // rộng sealW px ở cỡ xem 1,5 ~ 37 mm) rồi đặt đè lên 1/3 bên trái chữ ký Giám đốc, giữa theo chiều dọc
-    CD: { label: 'Con dấu', optRe: /CON DẤU/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', seal: 'GD', sealW: 160, tpl: 'seal' }
+    CD: { label: 'Con dấu', optRe: /CON DẤU/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', seal: 'GD', sealW: 160, sealDx: 30, tpl: 'seal' }
   };
   // Vai trò cần ký của 1 loại phiếu PDF: Giấy ra viện (opts.groles: TK/GD) hoặc Bảng kê (opts.roles: NV/KT)
   const rolesOf = (c, opts) => CODES[c].roleSet
@@ -1057,7 +1057,8 @@
         const g = computeTarget(info, PDF_ROLES[role.seal], page, w) || t;
         const rs = await mainCall('resizeSignature', { page, roleRe: role.optRe.source, width: role.sealW });
         await sleep(200);
-        t = { left: Math.max(0, Math.round(g.left + W / 3 - rs.ow)), top: Math.max(0, Math.round(g.top + H / 2 - rs.oh / 2)) };
+        // + sealDx: nét chữ ký thường nằm giữa khung (lề trái trống) -> dịch dấu sang phải để đè đủ ~1/3 nét ký
+        t = { left: Math.max(0, Math.round(g.left + W / 3 - rs.ow + (role.sealDx || 0))), top: Math.max(0, Math.round(g.top + H / 2 - rs.oh / 2)) };
         ctx.log(`  ${tag}: con dấu ${rs.width}x${rs.height}px (tròn theo ảnh dấu), đè 1/3 trái chữ ký ${PDF_ROLES[role.seal].label}`);
       }
       // Khung chữ ký của vai trò này trên trang (HIS có thể vẽ lại -> tìm lại theo tên vai trò)
