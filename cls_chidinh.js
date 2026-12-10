@@ -240,18 +240,29 @@
     for (const rows of lists) {
       for (const b of rows) {
         const key = `${b.STT_BENHAN}|${b.STT_DOTDIEUTRI}`;
-        if (b.STT_BENHAN && key !== self) bns.set(key, { sttBenhan: b.STT_BENHAN, sttDot: b.STT_DOTDIEUTRI || '1', svv: b.SOVAOVIEN, dt: b.SOVAOVIEN_DT, ten: b.TEN_BENH_NHAN || b.TEN_BENH_NHAN_HT || '' });
+        if (b.STT_BENHAN && key !== self) bns.set(key, { sttBenhan: b.STT_BENHAN, sttDot: b.STT_DOTDIEUTRI || '1', svv: b.SOVAOVIEN, dt: b.SOVAOVIEN_DT, ma: b.MA_BENH_NHAN || b.MABENHNHAN || '', ten: b.TEN_BENH_NHAN || b.TEN_BENH_NHAN_HT || '' });
       }
     }
     const pdts = await pool([...bns.values()].map(b => async () => {
       const rows = await getJson(`noitru_ds_dotdieutri?stt_benhan=${encodeURIComponent(b.sttBenhan)}&stt_dotdieutri=${encodeURIComponent(b.sttDot)}&dvtt=${DVTT}${P_ALL}`).catch(() => []);
-      return { b, stts: rows.filter(r => String(r.NGAY_LAP || '').includes(ngay)).map(r => String(r.STT_DIEUTRI)) };
+      const ngayRows = rows.filter(r => String(r.NGAY_LAP || '').includes(ngay));
+      // tờ điều trị do chính bác sĩ này lập -> thuốc/vật tư kê trên tờ đó là y lệnh của bác sĩ này
+      const cuaBs = ngayRows.filter(r => bs.ma && String(r.TDT_NGUOILAP ?? r.NHANVIEN_TAOPHIEU ?? '') === bs.ma).map(r => String(r.STT_DIEUTRI));
+      return { b, stts: ngayRows.map(r => String(r.STT_DIEUTRI)), cuaBs, ma: b.ma || (ngayRows[0] && ngayRows[0].MABENHNHAN) || '' };
     }), 6);
     const list = [];
+    let nThuoc = 0;
     for (const { b, stts } of pdts.filter(x => x.stts.length)) {
       for (const x of await clsOfPatient(b, stts, ymd)) if (sameDoctor(x, bs)) list.push({ x, ten: b.ten });
     }
-    return { list, nBn: bns.size, nKhoa: khoas.length };
+    // Thời gian kê thuốc/vật tư (Hồ sơ bệnh án > Thuốc > "Ngày thực hiện y lệnh"; chỉ đọc)
+    const thuocs = await pool(pdts.filter(x => x.cuaBs.length && x.ma).map(({ b, cuaBs, ma }) => async () => {
+      const rows = await getJson(`hsba_laytt_toathuoc_yl?dvtt=${DVTT}&sttbenhan=${encodeURIComponent(b.sttBenhan)}&mabenhnhan=${encodeURIComponent(ma)}&nghiepvu=0`).catch(() => []);
+      return rows.filter(r => cuaBs.includes(String(r.STT_DIEUTRI)) && String(r.STT_DOTDIEUTRI || b.sttDot) === String(b.sttDot) && String(r.NGAY_GIO_KE_THUCTE || '').startsWith(ngay))
+        .map(r => ({ x: { GIO_CHI_DINH: String(r.NGAY_GIO_KE_THUCTE).slice(11), SO_PHIEU_DICHVU: `thuốc ${r.TEN_VAT_TU || ''}`.trim() }, ten: b.ten }));
+    }), 6);
+    for (const t of thuocs.flat()) { list.push(t); nThuoc++; }
+    return { list, nBn: bns.size, nKhoa: khoas.length, nThuoc };
   }
   // Bộ nhớ tạm cho bảng (đổi phiếu / mở lại bảng không quét lại liên tục); lúc bấm Chỉ định luôn quét mới
   const otherCache = new Map();
@@ -287,7 +298,7 @@
         try {
           const o = await otherTimesCached(ngay, `${k.sttBenhan}|${k.sttDot}`, bs, fresh);
           if (o.err) used.info = o.err + ' -> chỉ tránh trùng trong BN này';
-          else { o.list.forEach(({ x, ten }) => put(x, `BN ${ten}: `)); used.info = `đã quét ${o.nBn} BN khác của ${o.nKhoa} khoa, BS ${bs.ten || bs.ma}; không gồm BN đã ra viện`; }
+          else { o.list.forEach(({ x, ten }) => put(x, `BN ${ten}: `)); used.info = `đã quét ${o.nBn} BN khác của ${o.nKhoa} khoa (CLS + giờ kê thuốc/vật tư${o.nThuoc ? ': ' + o.nThuoc + ' dòng thuốc' : ''}), BS ${bs.ten || bs.ma}; không gồm BN đã ra viện`; }
         } catch (e) { used.info = 'lỗi quét BN khác: ' + e.message; }
       }
     }
