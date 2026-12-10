@@ -56,7 +56,7 @@
   // Mọi vai trò ký PDF theo chữ trên phiếu (Bảng kê + vai trò cố định của phiếu khác, VD Giấy ra viện)
   const PDF_ROLES = {
     ...BK_ROLES,
-    TK: { label: 'Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'NGƯỜI HÀNH NGHỀ KHÁM BỆNH', tpl: 'sign' },
+    TK: { label: 'Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'NGƯỜI HÀNH NGHỀ KHÁM BỆNH', tpl: 'sign', dy: -30 },
     GD: { label: 'Giám đốc', optRe: /GIÁM ĐỐC|THỦ TRƯỞNG/i, anchor: 'ĐẠI DIỆN ĐƠN VỊ', tpl: 'sign', dy: -30 }, // dấu (CD) đặt theo vị trí này nên lên theo
     // Con dấu đơn vị (vai trò "C1. CON DẤU", mẫu chữ ký là hình con dấu): đổi cỡ cho TRÒN (theo tỉ lệ ảnh dấu,
     // rộng sealW px ở cỡ xem 1,5 ~ 37 mm) rồi đặt đè lên 1/3 bên trái chữ ký Giám đốc, giữa theo chiều dọc
