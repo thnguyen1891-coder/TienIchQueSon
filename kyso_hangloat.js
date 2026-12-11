@@ -2708,4 +2708,19 @@
   const init = () => { if (findPatientGrid()) buildUi(); };
   init();
   const t = setInterval(() => { init(); if (document.getElementById('bhyt-ksh-launch')) clearInterval(t); }, 1500);
+
+  // Các nút nổi dưới đáy trang (mỗi nút của 1 script, đặt left cố định) -> xếp liền nhau cách đều 8px theo chiều rộng thật,
+  // để đổi tên nút (dài/ngắn) không bị chồng lên nhau. Nút nào không có / đang ẩn thì bỏ qua.
+  const LAUNCH_ORDER = ['bhyt-ksh-launch', 'bhyt-gm-launch', 'bhyt-tpdt-launch', 'bhyt-cls-launch'];
+  const layoutLaunchers = () => {
+    let x = 12;
+    for (const id of LAUNCH_ORDER) {
+      const b = document.getElementById(id);
+      if (!b || !b.offsetWidth) continue;
+      if (b.style.left !== x + 'px') b.style.left = x + 'px';
+      x += b.offsetWidth + 8;
+    }
+  };
+  layoutLaunchers();
+  setInterval(layoutLaunchers, 1000);
 })();
