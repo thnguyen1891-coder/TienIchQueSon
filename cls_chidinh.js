@@ -400,12 +400,15 @@
     }
     return '';
   }
-  // Thủ thuật: ô "Phòng chỉ định" (phongttpt) mặc định là phòng đầu danh sách -> chọn đúng phòng đăng nhập
+  // Phòng thực hiện thủ thuật người dùng chọn trên bảng ('' = phòng đăng nhập)
+  let phongTtPref = '';
+  const phongTt = () => phongTtPref || sessPhong();
+  // Thủ thuật: ô "Phòng chỉ định" (phongttpt) mặc định là phòng đầu danh sách -> chọn phòng đã chọn / phòng đăng nhập
   function setPhongCd(T, log) {
     if (T !== TYPES.tt) return;
-    const s = $id('phongttpt'), ph = sessPhong();
+    const s = $id('phongttpt'), ph = phongTt();
     if (!s || !ph) return;
-    if (!Array.from(s.options).some(o => o.value === ph)) { if (log) log(`    ⚠ Ô Phòng chỉ định không có phòng đăng nhập (mã ${ph}) - giữ ${s.options[s.selectedIndex]?.text.trim() || '?'}`); return; }
+    if (!Array.from(s.options).some(o => o.value === ph)) { if (log) log(`    ⚠ Ô Phòng chỉ định không có phòng mã ${ph} - giữ ${s.options[s.selectedIndex]?.text.trim() || '?'}`); return; }
     if (s.value !== ph) {
       setSel('phongttpt', ph);
       if (log) log(`    Phòng chỉ định: ${s.options[s.selectedIndex].text.trim()}`);
@@ -705,6 +708,7 @@
           <option value="cach">Mỗi phiếu cách nhau 1 phút</option><option value="chung">Các phiếu chung 1 giờ</option></select>
         <span class="cl-hint">tự né phút đã có CLS của BN này và phút bác sĩ đang đăng nhập đã chỉ định cho BN khác ở mọi khoa; thêm vào phiếu cũ giữ giờ cũ</span><br>
         <span class="cl-used"></span>
+        Phòng thực hiện thủ thuật: <select class="cl-phongtt" title="Ô &quot;Phòng chỉ định&quot; của phiếu thủ thuật mới tạo (và khi mở hộp Thủ thuật làm tay)"><option value="">Phòng đăng nhập</option></select><br>
         Khi HIS hỏi (đã chỉ định trong ngày, còn thời hạn, vượt số lần...): <select class="cl-pol">
           <option value="wait">Dừng chờ tôi chọn trên HIS</option><option value="ok">Tự bấm Tiếp tục</option></select>
       </div>
@@ -721,11 +725,29 @@
     setStatus = m => { $('.cl-status').textContent = m; };
     const mode = () => (panel.querySelector('input[name="cl-mode"]:checked') || {}).value || 'chung';
     const OPT_KEY = 'clsChiDinhOpt';
-    const saveOpt = () => { try { chrome.storage.local.set({ [OPT_KEY]: { mode: mode(), gop: $('.cl-gop').checked, pol: $('.cl-pol').value, gioMode: $('.cl-giomode').value } }); } catch (_) {} };
+    const saveOpt = () => {
+      const ps = $('.cl-phongtt');
+      try { chrome.storage.local.set({ [OPT_KEY]: { mode: mode(), gop: $('.cl-gop').checked, pol: $('.cl-pol').value, gioMode: $('.cl-giomode').value,
+        phongTt: phongTtPref, phongTtTen: phongTtPref ? (ps.options[ps.selectedIndex]?.text || '') : '' } }); } catch (_) {}
+    };
+    // Ô chọn phòng thủ thuật: lấy danh sách từ ô "Phòng chỉ định" (phongttpt) của HIS
+    let phongTtTen = '';
+    function fillPhongTt() {
+      const ps = $('.cl-phongtt'), src = $id('phongttpt');
+      const ds = Array.from(src?.options || []).filter(o => o.value && o.value !== '0' && o.value !== '-1').map(o => [o.value, o.text.trim()]);
+      if (phongTtPref && !ds.some(d => d[0] === phongTtPref)) ds.push([phongTtPref, phongTtTen || ('mã ' + phongTtPref)]);
+      const sp = sessPhong(), spTen = ds.find(d => d[0] === sp)?.[1];
+      ps.innerHTML = `<option value="">Phòng đăng nhập${spTen ? ' (' + esc(spTen) + ')' : ''}</option>` + ds.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join('');
+      ps.value = phongTtPref;
+    }
+    $('.cl-phongtt').addEventListener('mousedown', () => { if ($('.cl-phongtt').options.length <= 1) fillPhongTt(); });
+    $('.cl-phongtt').addEventListener('change', () => { phongTtPref = $('.cl-phongtt').value; saveOpt(); });
+    fillPhongTt();
     try {
       chrome.storage.local.get(OPT_KEY, v => {
         const o = v && v[OPT_KEY];
         if (!o) return;
+        if (o.phongTt) { phongTtPref = String(o.phongTt); phongTtTen = o.phongTtTen || ''; fillPhongTt(); }
         const r = panel.querySelector(`input[name="cl-mode"][value="${o.mode}"]`); if (r) r.checked = true;
         $('.cl-gop').checked = !!o.gop;
         if (o.pol) $('.cl-pol').value = o.pol;
@@ -896,7 +918,7 @@
     launch.addEventListener('click', () => {
       const open = panel.style.display === 'flex';
       panel.style.display = open ? 'none' : 'flex';
-      if (!open && !running) { refresh(); renderSets(); setTimeout(() => $('.cl-q').focus(), 50); }
+      if (!open && !running) { refresh(); renderSets(); fillPhongTt(); setTimeout(() => $('.cl-q').focus(), 50); }
     });
     $('.cl-x').addEventListener('click', () => { panel.style.display = 'none'; });
     $('.cl-ref').addEventListener('click', () => { if (!running) { catKey = ''; refresh(); } });
@@ -1073,14 +1095,14 @@
   init();
   const iv = setInterval(() => { init(); if ($id('bhyt-cls-launch')) clearInterval(iv); }, 1500);
 
-  // Làm tay: mở hộp Thủ thuật / Gói dịch vụ -> ô "Phòng chỉ định" chọn sẵn phòng đăng nhập (người dùng vẫn đổi được)
+  // Làm tay: mở hộp Thủ thuật / Gói dịch vụ -> ô "Phòng chỉ định" chọn sẵn phòng đã chọn trên bảng / phòng đăng nhập (người dùng vẫn đổi được)
   const PHONG_DLG = [['ttpt_modal', 'phongttpt'], ['goidv_modal', 'phongttpt_goidichvu']];
   const wasOpen = {};
   setInterval(() => {
     for (const [dlg, sel] of PHONG_DLG) {
       const open = shown($id(dlg));
       if (open && !wasOpen[dlg]) {
-        const ph = sessPhong();
+        const ph = phongTt();
         [300, 1200].forEach(ms => setTimeout(() => {
           const s = $id(sel);
           if (s && ph && s.value !== ph && Array.from(s.options).some(o => o.value === ph) && !s.dataset.bhytTouched) setSel(sel, ph);
