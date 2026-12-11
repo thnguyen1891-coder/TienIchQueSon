@@ -105,6 +105,14 @@
   const staffOf = id => (staffAll || []).find(s => s.id === String(id));
   const isActive = id => !staffAll || !!staffOf(id)?.on;
   const staffName = id => staffOf(id)?.ten || String(id || '');
+  // Người chọn được làm "DC vòng ngoài": người trong các nhóm + người đang hoạt động cùng khoa với họ (VD điều dưỡng khoa)
+  const dcCands = () => {
+    const ids = new Set(cfg.groups.flatMap(g => g.staff || []).map(String));
+    const khoas = new Set([...ids].map(id => staffOf(id)?.khoa).filter(Boolean));
+    return (staffCache || []).filter(s => ids.has(s.id) || khoas.has(s.khoa))
+      .sort((a, b) => boCdTen(a).localeCompare(boCdTen(b), 'vi'));
+  };
+  const boCdTen = s => String(s.ten0 || s.ten || '').replace(/^[^.]*\.\s*/, '');
   // Mã nhân viên theo tên lưu trên HIS ("KTVVLTL. Nguyễn Thị Tú Yên" hoặc "Nguyễn Thị Tú Yên"); không chắc -> ''
   const boCd = s => String(s || '').replace(/^[^.]*\.\s*/, '').normalize('NFC').replace(/\s+/g, ' ').trim().toUpperCase();
   const idTheoTen = ten => {
@@ -161,7 +169,8 @@
       // máy: Đèn hồng ngoại TNE DIMMER 1, 2 (ĐHN., thêm trên HIS 12/2026) - mỗi đèn 1 BN 1 lúc
       // mayTuyChon: 2 đèn đều bận thì vẫn chốt đúng giờ, KHÔNG mã máy (không lùi giờ chờ đèn)
       { re: 'hồng ngoại|chiếu đèn', dur: 15, nghi: 1, group: 'A', may: ['den'], mayTuyChon: true, theo: 'châm', prio: 3.5 },
-      { re: 'cấy chỉ', dur: 30, nghi: 5, group: 'C', may: [], prio: 4 },
+      // dcNgoai: chọn thêm người "DC vòng ngoài" (dụng cụ vòng ngoài) khi xếp lịch, điền vào ô đó lúc chốt
+      { re: 'cấy chỉ', dur: 30, nghi: 5, group: 'C', may: [], prio: 4, dcNgoai: true },
       { re: 'điện châm|điện mãng châm|điện nhĩ châm', dur: 25, nghi: 5, group: 'A', may: ['cham'], tu: '07:30', prio: 3 },
       // Hào châm (08.0002.0224): lịch sử chốt 25 phút, không máy, y sĩ nhóm châm
       { re: 'hào châm', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 },
@@ -201,6 +210,11 @@
           const i = cfg.rules.findIndex(r => /^châm\|/.test(r.re));
           cfg.rules.splice(i < 0 ? cfg.rules.length : i, 0, { re: 'hào châm', dur: 25, nghi: 5, group: 'A', may: [], tu: '07:30', prio: 3 });
           mig = true;
+        }
+        // cấy chỉ: thêm chọn DC vòng ngoài (1 lần cho cấu hình đã lưu)
+        if (!cfg.dcMig) {
+          cfg.rules.forEach(r => { if (/cấy chỉ/.test(r.re) && r.dcNgoai == null) r.dcNgoai = true; });
+          cfg.dcMig = 1; mig = true;
         }
         // sắc thuốc: chọn luôn máy sắc thuốc khi xếp lịch (1 lần cho cấu hình đã lưu)
         if (!cfg.sacMay) {
@@ -775,6 +789,7 @@
     setVal('ngaypttt', dmy); setVal('giopttt', `${hm(x.bd)}:00`);
     setVal('thoigiankt', dmy); setVal('giokt', `${hm(x.kt)}:00`);
     setVal('ma_bacsipttt', x.p); setVal('bacsipttt', staffName(x.p));
+    datDc(x);
     // Trình tự thủ thuật: dịch vụ CHƯA lưu trình tự trên HIS + có mẫu -> điền nguyên mẫu.
     // Không dựa vào ô soạn thảo lúc mở hộp: HIS có thể còn để nội dung của dịch vụ vừa chốt trước / nạp chậm rồi ghi đè.
     let filled = false;
@@ -814,6 +829,7 @@
     if (($id('bacsipttt')?.value || '') !== tenTtv || ($id('ma_bacsipttt')?.value || '') !== x.p) {
       setVal('ma_bacsipttt', x.p); setVal('bacsipttt', tenTtv); await sleep(200);
     }
+    if (datDc(x)) await sleep(200);
     await datLaiGio(x, dmy);
     B('Lưu kết quả');
     $id('luu_tt').click();
@@ -824,7 +840,7 @@
     if (!msgs.some(t => /cập nhật thành công/i.test(t))) throw new Error(msgs.join(' | ') || 'HIS không báo lưu thành công');
     B('kiểm tra lại kết quả');
     // 3. Kiểm tra lại trên HIS; sai thì mở lại, sửa đúng, Lưu lại (tối đa 2 lần)
-    const want = { tenTtv, mau: filled ? mau.html : '' };
+    const want = { tenTtv, mau: filled ? mau.html : '', dc: x.dc || '' };
     // Phòng hờ: tên lưu chưa đúng -> mở lại và Lưu lần 2
     // (nguyên nhân chính đổi tên là nút "Lưu thông tin" phiếu - xử lý trong luuNgayThPhieu)
     {
@@ -847,6 +863,15 @@
 
   // HIS mở hộp kết quả chậm (máy bận) có thể đặt lại ngày/giờ BĐ = giờ hiện tại SAU khi đã điền
   // -> ngay trước khi Lưu: ô ngày/giờ khác lịch thì điền lại
+  // DC vòng ngoài (dịch vụ có rule.dcNgoai, VD cấy chỉ): điền mã + tên; trả true nếu vừa điền lại
+  function datDc(x) {
+    if (!x.dc) return false;
+    const ten = staffName(x.dc);
+    if (($id('ma_dcvongngoai')?.value || '') === String(x.dc) && ($id('dcvongngoai')?.value || '') === ten) return false;
+    setVal('ma_dcvongngoai', String(x.dc)); setVal('dcvongngoai', ten);
+    return true;
+  }
+
   async function datLaiGio(x, dmy) {
     const want = { ngaypttt: dmy, giopttt: `${hm(x.bd)}:00`, thoigiankt: dmy, giokt: `${hm(x.kt)}:00` };
     let doi = false;
@@ -868,6 +893,7 @@
     if (String(kq.MA_BS_PTTP || '') !== x.p) sai.push(`mã người làm ${kq.MA_BS_PTTP || '?'} (đúng: ${x.p})`);
     if (tenLuu !== want.tenTtv) sai.push(`tên người làm "${tenLuu}" (đúng: "${want.tenTtv}")`);
     if (want.mau && !plainLen(kq.TRINHTU_TT_PT)) sai.push('trình tự trống');
+    if (x.dc && String(kq.MA_BS_DC_VONGNGOAI || '') !== String(x.dc)) sai.push(`DC vòng ngoài ${kq.MA_BS_DC_VONGNGOAI || 'trống'} (đúng: ${shortName(x.dc)})`);
     if (x.may && x.may !== '0') {
       const svs = await dsDichVu(j.bn, 0).catch(() => []).then(a => a.length ? a : dsDichVu(j.bn, 1).catch(() => []));
       const d = svs.find(s => String(s.MA_DV) === j.madv);
@@ -948,6 +974,7 @@
       if (!co) { $id('bt_ttpt_dong')?.click(); throw new Error('Ô trình tự trống, không điền lại được - không Lưu để khỏi mất trình tự'); }
     }
     setVal('ma_bacsipttt', x.p); setVal('bacsipttt', want.tenTtv);
+    datDc(x);
     await sleep(300);
     await datLaiGio(x, dmy);
     $id('luu_tt').click();
@@ -1345,7 +1372,7 @@
     const luuLich = () => {
       if (!day) return;
       const m = {};
-      for (const x of plan) if (x.bd != null && x.p && !x.err) m[lichKey(x.j)] = { p: x.p, may: x.may, bd: x.bd, kt: x.kt };
+      for (const x of plan) if (x.bd != null && x.p && !x.err) m[lichKey(x.j)] = { p: x.p, may: x.may, bd: x.bd, kt: x.kt, dc: x.dc || '' };
       try {
         chrome.storage.local.get(LICH_KEY, r => {
           const all = (r && r[LICH_KEY]) || {};
@@ -1535,10 +1562,18 @@
       const mOpts = `<option value="0">-</option>` + mays.filter(m => !r || !(r.may || []).length || r.may.includes(m.type) || m.id === x.may)
         .map(m => `<option value="${m.id}"${m.id === x.may ? ' selected' : ''}>${esc(m.ten)}</option>`).join('');
       const planned = x.bd != null || x.err;
+      // DC vòng ngoài (cấy chỉ): mặc định người chọn lần trước
+      let dcSel = '';
+      if (r && r.dcNgoai && x.bd != null) {
+        if (x.dc == null) x.dc = cfg.dcNgoaiMd || '';
+        const ds = dcCands();
+        if (x.dc && !ds.some(s => s.id === x.dc)) ds.push({ id: x.dc, ten: staffName(x.dc) });
+        dcSel = `<br><select class="ct-dc" title="DC vòng ngoài (ghi vào ô &quot;DC vòng ngoài&quot; của kết quả)"><option value="">DC ngoài: -</option>${ds.map(s => `<option value="${esc(s.id)}"${s.id === x.dc ? ' selected' : ''}>DC: ${esc(shortName(s.id))}</option>`).join('')}</select>`;
+      }
       return `<tr data-i="${i}"><td><input type="checkbox" class="ct-ck"${x.ck ? ' checked' : ''}></td>
         <td class="ct-bn" title="${esc(j.bn.MABENHNHAN)} · ${esc(j.bn.TENKHOA)}">${esc(j.bn.TENBENHNHAN)}</td>
         <td title="${esc(r ? `${r.dur} phút` : 'chưa có quy tắc')}">${esc(j.ten)}</td><td class="ct-cd">${esc(String(j.cdTxt).slice(11, 16))}</td>
-        ${planned ? `<td><select class="ct-p">${pOpts || '<option value="">?</option>'}</select></td><td><select class="ct-m">${mOpts}</select></td>
+        ${planned ? `<td><select class="ct-p">${pOpts || '<option value="">?</option>'}</select>${dcSel}</td><td><select class="ct-m">${mOpts}</select></td>
         <td><input class="ct-bd" value="${x.bd != null ? hm(x.bd) : ''}"> ${x.kt != null ? hm(x.kt) : ''}</td>` : '<td colspan="3"></td>'}
         </tr><tr class="ct-msg" data-m="${i}"><td></td><td colspan="6"></td></tr>`;
     };
@@ -1615,6 +1650,13 @@
       const x = plan[+tr.dataset.i];
       if (e.target.classList.contains('ct-ck')) x.ck = e.target.checked;
       else if (e.target.classList.contains('ct-p')) x.p = e.target.value;
+      else if (e.target.classList.contains('ct-dc')) {
+        x.dc = e.target.value;
+        if (x.dc) { cfg.dcNgoaiMd = x.dc; saveCfg(); }
+        // các ca cấy chỉ khác chưa chọn DC -> lấy luôn người này
+        plan.forEach(y => { if (y !== x && y.rule && y.rule.dcNgoai && y.bd != null && !y.dc && x.dc) y.dc = x.dc; });
+        renderList();
+      }
       else if (e.target.classList.contains('ct-m')) x.may = e.target.value;
       else if (e.target.classList.contains('ct-bd')) {
         const m = toMin(e.target.value);
@@ -1660,7 +1702,7 @@
           const lai = [];
           for (const x of plan) {
             const s = cu[lichKey(x.j)];
-            if (s && s.bd != null && s.p) { Object.assign(x, { p: s.p, may: s.may || x.may, bd: s.bd, kt: s.kt, ck: true, luu: true }); lai.push(x); }
+            if (s && s.bd != null && s.p) { Object.assign(x, { p: s.p, may: s.may || x.may, bd: s.bd, kt: s.kt, ck: true, luu: true }, s.dc ? { dc: s.dc } : {}); lai.push(x); }
           }
           if (lai.length) {
             log(`↺ ${lai.length} dịch vụ đã xếp lịch ở lần chạy trước nhưng CHƯA chốt được - giữ nguyên giờ đã xếp, đã tick sẵn (bấm "Chốt" để chốt lại):`);
