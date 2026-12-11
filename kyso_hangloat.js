@@ -1364,8 +1364,15 @@
     for (let guard = 0; guard < 6 && !stopRequested; guard++) {
       const ks = await ensureKhac(ctx, CODES.HSBA.tab);
       await waitGridStable(ctx);
+      // Trang 1 ký nhiều người (Trưởng khoa rồi Giám đốc): HIS báo "Đã ký" ngay khi 1 vai trò ký -> không lọc theo trạng thái,
+      // mà xét vai trò đã chọn còn thiếu trong dòng "<vai trò> đã ký" dưới tên phiếu
+      const conThieu = tr => {
+        if (rowStatus(tr) !== 'done') return true;
+        const signed = signedRolesText(tr);
+        return !!signed && roleKeys.some(k => HSBA_ROLES[k].trang === hsbaTrang(tr) && !HSBA_ROLES[k].optRe.test(signed));
+      };
       const rows = findDocRows(currentKySoFor(ctx) || ks)
-        .filter(tr => hsbaTrang(tr) && !tried.has(hsbaTrang(tr)) && rowStatus(tr) !== 'done')
+        .filter(tr => hsbaTrang(tr) && !tried.has(hsbaTrang(tr)) && conThieu(tr))
         .sort((a, b) => hsbaTrang(a) - hsbaTrang(b));
       const tr = rows.find(r => roleKeys.some(k => HSBA_ROLES[k].trang === hsbaTrang(r)));
       if (!tr) break;
