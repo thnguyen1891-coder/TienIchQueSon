@@ -36,11 +36,12 @@
     // đang đăng nhập làm (Phẫu thuật/thủ thuật viên), và chỉ khi đã qua giờ kết thúc + giờ trả kết quả
     TTPT: { kh: /^KQ_TTPT$/i, re: /kết quả thủ thuật phẫu thuật/i, label: 'Kết quả thủ thuật/phẫu thuật (ca đã chốt, do chính bạn làm, sau giờ kết thúc)', pdf: true, tab: 'Cận lâm sàng', only: 'pdt', multi: true },
     // Vỏ bệnh án (Trang 1/2/3): mỗi trang ký các vai trò khác nhau (chọn ở dòng "Vai trò bệnh án")
-    HSBA: { kh: /_TRANG_[123]$/i, re: /Bệnh án .*\(Trang [123]\)/i, label: 'Hồ sơ bệnh án (Trang 1 / 2 / 3)', pdf: true, tab: 'Hồ sơ bệnh án', only: 'pdt', multi: true },
+    HSBA: { kh: /_TRANG_[123]$/i, re: /Bệnh án .*\(Trang [123]\)/i, label: 'Hồ sơ bệnh án (Trang 1 / 2 / 3)', pdf: true, tab: 'Hồ sơ bệnh án', only: 'pdt', pages: ['pdt', 'noitru'], multi: true },
     PDT: { kh: /^PHIEUDIEUTRI_DACHON$/i, re: /^Phiếu theo dõi điều trị đơn/i, label: 'Phiếu điều trị (ký trên PDF, trên dòng BS...)', pdf: true, tab: 'Phiếu điều trị', only: 'pdt' }
   };
   const codeOnThisPage = c => {
     const o = CODES[c].only;
+    if (CODES[c].pages) return CODES[c].pages.includes(PAGE); // VD Hồ sơ bệnh án: Khám bệnh nội trú + Kiểm tra bảng kê nội trú
     // Trang Khám bệnh nội trú: Phiếu điều trị + Bảng kê nội trú (vị trí NGƯỜI LẬP BẢNG KÊ)
     return PAGE === 'pdt' ? (o === 'pdt' || c === 'BANGKE') : (!o || o === PAGE);
   };
