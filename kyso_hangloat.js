@@ -1349,7 +1349,9 @@
   // trang: số trang bệnh án (từ mã ..._TRANG_n); optRe: TÊN CHỨC VỤ trong HIS (trang smartca-cauhinh-loaiphieu);
   // anchor: dòng mốc in trên PDF (có thể khác tên chức vụ, VD chức vụ "BÁC SĨ LẬP BỆNH ÁN" - PDF in "Bác sĩ làm bệnh án")
   const HSBA_ROLES = {
-    GD: { trang: 1, label: 'T1 · Giám đốc', optRe: /GIÁM ĐỐC/i, anchor: 'GIÁM ĐỐC', def: false },
+    GD: { trang: 1, label: 'T1 · Giám đốc', optRe: /GIÁM ĐỐC/i, anchor: 'GIÁM ĐỐC', tpl: 'sign', def: false },
+    // Con dấu: đè lên 2/3 bên trái chữ ký Giám đốc (sealCover), giữa theo chiều dọc; ký sau Giám đốc
+    CD: { trang: 1, label: 'T1 · Con dấu', optRe: /CON DẤU/i, anchor: 'GIÁM ĐỐC', seal: 'GD', sealW: 160, sealCover: 2 / 3, tpl: 'seal', def: false },
     TK: { trang: 1, label: 'T1 · Trưởng khoa', optRe: /TRƯỞNG KHOA/i, anchor: 'TRƯỞNG KHOA', def: false },
     BSLBA: { trang: 2, label: 'T2 · BS lập bệnh án', optRe: /(LẬP|LÀM) BỆNH ÁN/i, anchor: 'BÁC SĨ LÀM BỆNH ÁN', def: true },
     BSDT: { trang: 3, label: 'T3 · BS điều trị', optRe: /BÁC S[ĨỸ] ĐIỀU TRỊ|THẦY THUỐC ĐIỀU TRỊ/i, anchor: 'BÁC SĨ ĐIỀU TRỊ', def: true },
@@ -1413,7 +1415,8 @@
     const info = await mainCall('pdfText', { patterns: todo.map(k => HSBA_ROLES[k].anchor.replace(/\s+/g, '\\s+')).concat(['ký, ghi rõ họ tên']) });
     const up = s => String(s || '').normalize('NFC').replace(/\s+/g, ' ').toUpperCase();
     info.hits = info.hits.map(h => ({ ...h, s: up(h.s) }));
-    const done = [], keep = [];
+    const done = [], keep = [], placedAt = {};
+    todo.sort((a, b) => (HSBA_ROLES[a].seal ? 1 : 0) - (HSBA_ROLES[b].seal ? 1 : 0)); // con dấu đặt sau chữ ký Giám đốc
     for (const k of todo) {
       const role = HSBA_ROLES[k];
       const pages = info.hits.filter(h => h.s.includes(role.anchor)).map(h => h.page);
@@ -1423,9 +1426,19 @@
       let w;
       try { w = await addSignatureForRole(role, page); }
       catch (e) { ctx.log(`    ⏭ ${role.label}: ${e.message}`); continue; } // tài khoản không có vai trò này
-      const t = computeTarget(info, role, page, w);
+      let t = computeTarget(info, role, page, w);
       if (!t) { ctx.log(`    ⚠ không tính được vị trí "${role.anchor}"`); continue; }
       await liftAboveName(ctx, page, role.anchor, w, t); // không che tên in sẵn dưới dòng mốc
+      if (role.seal) {
+        // Khung chữ ký Giám đốc (vừa đặt, hoặc vị trí tính theo dòng mốc nếu GĐ đã ký trước) -> dấu đè sealCover bên trái
+        const W = w.offsetWidth, H = w.offsetHeight;
+        const g = placedAt[role.seal] || t;
+        const rs = await mainCall('resizeSignature', { page, roleRe: role.optRe.source, width: role.sealW });
+        await sleep(200);
+        t = { left: Math.max(0, Math.round(g.left + W * (role.sealCover || 1 / 3) - rs.ow)), top: Math.max(0, Math.round(g.top + H / 2 - rs.oh / 2)) };
+        ctx.log(`    con dấu ${rs.width}x${rs.height}px, đè ${role.sealCover > 0.5 ? '2/3' : '1/3'} trái chữ ký Giám đốc`);
+      }
+      placedAt[k] = t;
       const getW = () => pageWrappers(page).filter(x => role.optRe.test((x.textContent || '').normalize('NFC'))).pop();
       let moved = await dragWrapperTo(getW, t.left, t.top);
       if (!moved) {
@@ -2446,7 +2459,7 @@
         const gr = document.createElement('div');
         gr.className = 'ksh-roles';
         gr.innerHTML = 'Vai trò: ' + CODES[code].roleSet.map(k =>
-          `<label><input type="checkbox" class="ksh-grole" value="${k}"> ${PDF_ROLES[k].label}</label>`).join(' ');
+          `<label><input type="checkbox" class="ksh-grole" data-code="${code}" value="${k}"> ${PDF_ROLES[k].label}</label>`).join(' ');
         codesBox.appendChild(gr);
       }
       if (code === lastBk) {
@@ -2459,6 +2472,19 @@
       }
     });
     // (Bỏ việc tự tích vai trò / loại bảng kê: người dùng tự chọn; thiếu vai trò thì báo khi bấm ký)
+    // Tích 1 vai trò / tùy chọn con -> tự tích luôn ô loại phiếu chính của nó (VD vai trò T1 -> "Ký Hồ sơ bệnh án")
+    const mainBox = code => codesBox.querySelector(`input[type="checkbox"][value="${code}"]:not(.ksh-role):not(.ksh-hrole):not(.ksh-grole)`);
+    codesBox.addEventListener('change', e => {
+      const el = e.target;
+      if (!el || el.type !== 'checkbox' || !el.checked) return;
+      let mains = [];
+      if (el.classList.contains('ksh-hrole')) mains = [mainBox('HSBA')];
+      else if (el.classList.contains('ksh-grole')) mains = [mainBox(el.dataset.code)];
+      else if (el.classList.contains('ksh-clsmine')) mains = [mainBox('CLS')];
+      else if (el.classList.contains('ksh-ttwait')) mains = [mainBox('TTPT')];
+      else if (el.classList.contains('ksh-role')) mains = pdfBoxes.some(b => b.checked) ? [] : [pdfBoxes[0]]; // bảng kê: chưa tích loại nào thì tích loại đầu
+      for (const m of mains) if (m && !m.checked) { m.checked = true; m.dispatchEvent(new Event('change', { bubbles: true })); }
+    });
 
     let patients = [];
     const renderList = () => {
