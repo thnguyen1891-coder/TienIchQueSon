@@ -2472,11 +2472,20 @@
       }
     });
     // (Bỏ việc tự tích vai trò / loại bảng kê: người dùng tự chọn; thiếu vai trò thì báo khi bấm ký)
-    // Tích 1 vai trò / tùy chọn con -> tự tích luôn ô loại phiếu chính của nó (VD vai trò T1 -> "Ký Hồ sơ bệnh án")
+    // Tích 1 vai trò / tùy chọn con -> tự tích luôn ô loại phiếu chính của nó (VD vai trò T1 -> "Ký Hồ sơ bệnh án");
+    // bỏ tích hết vai trò của nhóm -> tự bỏ tích ô chính
     const mainBox = code => codesBox.querySelector(`input[type="checkbox"][value="${code}"]:not(.ksh-role):not(.ksh-hrole):not(.ksh-grole)`);
     codesBox.addEventListener('change', e => {
       const el = e.target;
-      if (!el || el.type !== 'checkbox' || !el.checked) return;
+      if (!el || el.type !== 'checkbox') return;
+      if (!el.checked) {
+        let mains = [];
+        if (el.classList.contains('ksh-hrole') && !codesBox.querySelector('.ksh-hrole:checked')) mains = [mainBox('HSBA')];
+        else if (el.classList.contains('ksh-grole') && !codesBox.querySelector(`.ksh-grole[data-code="${el.dataset.code}"]:checked`)) mains = [mainBox(el.dataset.code)];
+        else if (el.classList.contains('ksh-role') && !codesBox.querySelector('.ksh-role:checked')) mains = pdfBoxes;
+        for (const m of mains) if (m && m.checked) { m.checked = false; m.dispatchEvent(new Event('change', { bubbles: true })); }
+        return;
+      }
       let mains = [];
       if (el.classList.contains('ksh-hrole')) mains = [mainBox('HSBA')];
       else if (el.classList.contains('ksh-grole')) mains = [mainBox(el.dataset.code)];
