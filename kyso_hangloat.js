@@ -37,7 +37,7 @@
     TTPT: { kh: /^KQ_TTPT$/i, re: /kết quả thủ thuật phẫu thuật/i, label: 'Kết quả thủ thuật/phẫu thuật (ca đã chốt, do chính bạn làm, sau giờ kết thúc)', pdf: true, tab: 'Cận lâm sàng', only: 'pdt', multi: true },
     // Vỏ bệnh án (Trang 1/2/3): mỗi trang ký các vai trò khác nhau (chọn ở dòng "Vai trò bệnh án")
     HSBA: { kh: /_TRANG_[123]$/i, re: /Bệnh án .*\(Trang [123]\)/i, label: 'Hồ sơ bệnh án (Trang 1 / 2 / 3)', pdf: true, tab: 'Hồ sơ bệnh án', only: 'pdt', pages: ['pdt', 'noitru'], multi: true },
-    PDT: { kh: /^PHIEUDIEUTRI_DACHON$/i, re: /^Phiếu theo dõi điều trị đơn/i, label: 'Phiếu điều trị (ký trên PDF, trên dòng BS...)', pdf: true, tab: 'Phiếu điều trị', only: 'pdt' }
+    PDT: { kh: /^PHIEUDIEUTRI_DACHON$/i, re: /^Phiếu theo dõi điều trị đơn/i, label: 'Phiếu điều trị do tôi tạo (ký trên PDF, trên dòng BS...)', pdf: true, tab: 'Phiếu điều trị', only: 'pdt' }
   };
   const codeOnThisPage = c => {
     const o = CODES[c].only;
@@ -1215,10 +1215,30 @@
     const rangeTxt = days.length > 1 ? `${days[0]} - ${days[days.length - 1]}` : days[0];
     const dayOf = tr => (cellText(tr, 'NGAY_TAO_PHIEU').match(/\d{2}\/\d{2}\/\d{4}/) || [''])[0];
     let otherDays = null, finished = false;
+    // Chỉ ký phiếu điều trị do CHÍNH tài khoản đang đăng nhập tạo (người lập tờ điều trị)
+    const me = myStaffId();
+    let owners;
+    try {
+      if (!me) throw new Error('không đọc được tài khoản đang đăng nhập');
+      owners = await pdtOwnerMap(ctx);
+    } catch (e) {
+      const r = { code: 'PDT', result: 'error', note: `Không ký (chưa xác định được người tạo phiếu): ${e.message}` };
+      ctx.log(`  PĐT: ❌ ${r.note}`);
+      return [r];
+    }
+    const owner = tr => owners.get(pdtSoPhieu(tr));
+    const tenTao = tr => ((cellText(tr, 'TEN_PHIEU_F') || cellText(tr, 'TEN_PHIEU')).match(/\(Phiếu:\s*\d+\s*-\s*([^)]+)\)/) || [])[1] || '';
+    let otherOwner = null;
     for (let guard = 0; guard < 200 && !stopRequested; guard++) {
       const ks = await ensureKhac(ctx, CODES.PDT.tab);
       await waitGridStable(ctx);
-      const rows = pdtRows(currentKySoFor(ctx) || ks);
+      const rows = pdtRows(currentKySoFor(ctx) || ks).filter(tr => {
+        if (owner(tr) === me) return true;
+        if (otherOwner === null) otherOwner = new Set();
+        if (pdtTodo(tr) && want.has(dayOf(tr))) otherOwner.add(`${pdtSoPhieu(tr)}${tenTao(tr) ? ' (' + tenTao(tr).trim() + ')' : owner(tr) ? ' (mã ' + owner(tr) + ')' : ' (không rõ người tạo)'}`);
+        return false;
+      });
+      if (guard === 0 && otherOwner && otherOwner.size) ctx.log(`  PĐT: bỏ qua phiếu do người khác tạo: ${[...otherOwner].join(', ')}`);
       if (otherDays === null) {
         otherDays = rows.filter(tr => !want.has(dayOf(tr)) && pdtTodo(tr))
           .map(tr => `${pdtSoPhieu(tr)} (${cellText(tr, 'NGAY_TAO_PHIEU')})`);
@@ -1628,7 +1648,19 @@
     const tr = rows.find(r => r.getAttribute('aria-selected') === 'true' || r.classList.contains('ui-state-highlight'))
       || (so && rows.find(r => c(r, 'SOBENHAN') === so));
     if (!tr) return null;
-    return { svv: c(tr, 'SOVAOVIEN'), svvdt: c(tr, 'SOVAOVIEN_DT'), sttBenhan: c(tr, 'STT_BENHAN'), ten: c(tr, 'TEN_BENH_NHAN') };
+    return { svv: c(tr, 'SOVAOVIEN'), svvdt: c(tr, 'SOVAOVIEN_DT'), sttBenhan: c(tr, 'STT_BENHAN'), sttDot: c(tr, 'STT_DOTDIEUTRI') || '1', ten: c(tr, 'TEN_BENH_NHAN') };
+  }
+  // Người TẠO từng tờ điều trị của BN đang chọn: Map số phiếu (STT_DIEUTRI) -> mã NV lập (TDT_NGUOILAP).
+  // Cột MA_NHAN_VIEN trong cửa sổ ký số luôn là người đang đăng nhập -> không dùng được để biết ai tạo phiếu.
+  async function pdtOwnerMap(ctx) {
+    if (ctx.pdtOwners) return ctx.pdtOwners;
+    const bn = selectedBnNums(ctx);
+    if (!bn || !bn.sttBenhan) throw new Error('không đọc được số bệnh án của BN đang chọn để biết người tạo phiếu điều trị');
+    const r = await fetch(`noitru_ds_dotdieutri?stt_benhan=${encodeURIComponent(bn.sttBenhan)}&stt_dotdieutri=${encodeURIComponent(bn.sttDot)}&dvtt=49008&_search=false&rows=1000000&page=1&sidx=&sord=asc`, { credentials: 'include' });
+    const j = JSON.parse(await r.text());
+    const rows = Array.isArray(j) ? j : (j && j.rows) || [];
+    ctx.pdtOwners = new Map(rows.map(x => [String(x.STT_DIEUTRI), String(x.TDT_NGUOILAP ?? x.NHANVIEN_TAOPHIEU ?? '')]));
+    return ctx.pdtOwners;
   }
   const caUrl = arr => encodeURIComponent(arr.map(x => (x == null ? '' : String(x)).replace('```', '').replace('&', '+')).join('```'));
   const dmyHm = (d, t) => {
