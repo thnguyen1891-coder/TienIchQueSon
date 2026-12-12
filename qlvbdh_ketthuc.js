@@ -17,6 +17,7 @@
   const LDS_CHUA = '10';      // loaiDanhSach của timkiem cho mục Chưa xử lý
   const LDS_LUU = '1';        // loaiDanhSach gửi kèm khi lưu kết thúc (giống tiện ích Telegram)
   const KEY = 'qlvbKetThucCfg';
+  const ND_MAC_DINH = 'Đã nắm thông tin và thực hiện!'; // nội dung bắt buộc của web, điền sẵn
 
   let items = [];             // văn bản đủ điều kiện sau khi quét
   let running = false, stopReq = false, armAt = 0;
@@ -128,8 +129,8 @@
     chrome.storage.local.get(KEY).then(o => {
       const c = o[KEY] || {};
       $('qkt-days').value = c.days || 30;
-      $('qkt-nd').value = c.noiDung || 'Đã xem, lưu để biết.';
-    }).catch(() => { $('qkt-nd').value = 'Đã xem, lưu để biết.'; });
+      $('qkt-nd').value = (c.noiDung && c.noiDung !== 'Đã xem, lưu để biết.') ? c.noiDung : ND_MAC_DINH;
+    }).catch(() => { $('qkt-nd').value = ND_MAC_DINH; });
     const save = () => chrome.storage.local.set({ [KEY]: { days: +$('qkt-days').value || 30, noiDung: $('qkt-nd').value } }).catch(() => { });
     $('qkt-days').onchange = () => { save(); items = []; refresh(); };
     $('qkt-nd').onchange = save;
@@ -149,7 +150,7 @@
         `<div>${i + 1}. <b>${esc(x.soKyHieu || '')}</b> ${esc(x.ngayGui)} – ${esc(x.tenCoQuanBanHanh || x.tenNguoiChuyen || '')}<br>${esc(x.trichYeu || x.tenXuLy).slice(0, 160)}</div>`).join('') +
         (items.length > max ? `<div>… và ${items.length - max} văn bản nữa</div>` : '');
     }
-    const noiDung = () => one($('qkt-nd').value).slice(0, 2000);
+    const noiDung = () => { if (!one($('qkt-nd').value)) $('qkt-nd').value = ND_MAC_DINH; return one($('qkt-nd').value).slice(0, 2000); };
 
     $('qkt-scan').onclick = async () => {
       running = true; stopReq = false; refresh(); msg('Đang đọc danh sách…');
@@ -160,7 +161,8 @@
         items.sort((a, b) => (parseNgay(a.ngayGui) || 0) - (parseNgay(b.ngayGui) || 0));
         showList();
         msg(items.length
-          ? `Có ${items.length} văn bản nhận trước ${days} ngày (từ ${one(items[0].ngayGui).slice(0, 10)} đến ${one(items[items.length - 1].ngayGui).slice(0, 10)}).\nNên bấm "Thử 1 văn bản" trước, kiểm tra trên web, rồi mới lưu tất cả.`
+          ? `Có ${items.length} văn bản nhận trước ${days} ngày (từ ${one(items[0].ngayGui).slice(0, 10)} đến ${one(items[items.length - 1].ngayGui).slice(0, 10)}): ` +
+            `${items.filter(x => +x.loaiCongViec === 1).length} văn bản, ${items.filter(x => +x.loaiCongViec !== 1).length} công việc (tự lưu riêng từng loại).\nNên bấm "Thử 1 văn bản" trước, kiểm tra trên web, rồi mới lưu tất cả.`
           : 'Không có văn bản nào nhận trước ' + days + ' ngày.');
       } catch (e) { msg('Lỗi: ' + (e.message || e)); }
       running = false; refresh();
@@ -173,9 +175,16 @@
       running = true; stopReq = false; refresh();
       let ok = 0, fail = 0; const errs = [];
       const done = new Set();
-      for (let i = 0; i < list.length && !stopReq; i += LO) {
-        const batch = list.slice(i, i + LO);
-        msg(`Đang lưu kết thúc ${Math.min(i + LO, list.length)}/${list.length}… (thành công ${ok}, lỗi ${fail})`);
+      // Web chỉ cho lưu kết thúc nhiều khi cùng loại (cùng loaiCongViec) -> chia lô theo từng loại
+      const groups = {};
+      list.forEach(x => { const k = String(x.loaiCongViec != null ? x.loaiCongViec : 0); (groups[k] = groups[k] || []).push(x); });
+      const batches = [];
+      Object.values(groups).forEach(g => { for (let i = 0; i < g.length; i += LO) batches.push(g.slice(i, i + LO)); });
+      let sent = 0;
+      for (const batch of batches) {
+        if (stopReq) break;
+        sent += batch.length;
+        msg(`Đang lưu kết thúc ${sent}/${list.length}… (thành công ${ok}, lỗi ${fail})`);
         let j = null;
         try { j = await luuNhieu(batch, nd); } catch (e) { if (/Hết phiên/.test(e.message)) { errs.push(e.message); break; } j = { errorCode: -1, errorMessage: e.message }; }
         if (j.errorCode === 0) { ok += batch.length; batch.forEach(x => done.add(x.xuLyId)); }
