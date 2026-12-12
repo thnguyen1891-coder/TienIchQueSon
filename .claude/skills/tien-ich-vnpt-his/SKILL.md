@@ -57,6 +57,7 @@ HIS: `https://yte-quangnam.vnpthis.vn/web_his/<trang>` (đơn vị dvtt 49008).
 | `loi130_gd.js`, `loi130_his.js` | gdbhyt, `xemlog_congbaohiemxh_130` | Quét hồ sơ gửi lỗi QĐ130 + ghép tên từ log HIS (chỉ đọc) |
 | `ksk_admin.js`, `ksk_csdlyte(_main).js` | admin.csdlksk.vn, csdlyte.danang | Ký lại / đẩy lại hồ sơ khám sức khỏe (không bao giờ tự đồng ý hộp Xóa) |
 | `qlvbdh_watch.js`, `qlvbdh_popup.js` | background + popup | Báo văn bản mới QLVBĐH qua Telegram (tắt sẵn, token nhập trên máy) |
+| `qlvbdh_ketthuc.js` | qlvbdh.danang.gov.vn (mục Xử lý công việc) | Nút "🗂 Kết thúc VB cũ": lưu kết thúc hàng loạt văn bản Chưa xử lý nhận trước N ngày (lọc theo `ngayGui`), API `/major/xuly/luuketthucnhieu` lô 20, lỗi thì thử từng cái `/luuketthuc`; thử 1 văn bản trước, bấm 2 lần mới lưu tất cả |
 
 ## 4. Mẫu kỹ thuật dùng chung
 
