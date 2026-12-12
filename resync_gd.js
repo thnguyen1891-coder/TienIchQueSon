@@ -292,7 +292,9 @@
       const q = await getQueue();
       // Kiểm tra cả HS báo lỗi khi ký lại (his = 'error'): nhiều khi HIS đã ký thành công nhưng tiện ích
       // không bắt được thông báo -> nếu thấy trên cổng thì ghi nhận luôn là đã ký + đã lên cổng.
-      const list = q.filter(x => (x.his === 'done' || x.his === 'error') && (x.gd === 'deleted' || x.gd === 'absent') && x.up !== 'up');
+      // Kiểm tra cả HS chưa ghi nhận ký lại (his = 'pending'): ký tay trên HIS / ký ở trang khác (VD ngoại trú kiemtrabangke)
+      // thì tiện ích không biết -> thấy trên cổng thì ghi nhận đã ký + đã lên cổng.
+      const list = q.filter(x => (x.his === 'done' || x.his === 'error' || x.his === 'pending') && (x.gd === 'deleted' || x.gd === 'absent') && x.up !== 'up');
       if (!list.length) { ui.log(q.length ? `${summary(q)}\n-> Không có HS nào đã ký lại trên HIS mà chưa xác nhận lên cổng.` : NOTHING(q)); return; }
       ui.log(`Kiểm tra ${list.length} HS đã ký lại trên HIS...`);
       list.sort((a, b) => a.ngayRa.slice(3, 10).localeCompare(b.ngayRa.slice(3, 10)));
@@ -309,7 +311,10 @@
             await filterName(x.name);
             const hit = readRows().filter(r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai));
             // HS báo lỗi khi ký lại mà nay thấy trên cổng -> thật ra đã ký thành công
-            const fixHis = () => { if (x.his === 'error') { x.his = 'done'; x.hisNote = ''; x.upNote += ' · HIS báo lỗi nhưng thực tế đã ký'; } };
+            const fixHis = () => {
+              if (x.his === 'error') { x.his = 'done'; x.hisNote = ''; x.upNote += ' · HIS báo lỗi nhưng thực tế đã ký'; }
+              else if (x.his === 'pending') { x.his = 'done'; x.hisNote = ''; x.upNote += ' · đã ký lại ngoài tiện ích'; }
+            };
             if (pass === 'ok') {
               if (hit.length) { x.up = 'up'; x.upNote = `Đã lên cổng${hit[0].gui ? ' (gửi ' + hit[0].gui + ')' : ''}`; fixHis(); ui.log(`✅ ${x.name}: ${x.upNote}`); }
               else x.up = 'notup';
@@ -324,6 +329,10 @@
               x.up = 'upbad'; x.upNote = 'Có trên cổng nhưng KHÔNG ở "Hồ sơ đúng - Chưa đề nghị TT" -> xem trên cổng';
               fixHis();
               ui.log(`⚠ ${x.name}: ${x.upNote}`);
+            } else if (x.his === 'pending') {
+              // Chưa ký lại (theo tiện ích) và cổng chưa có -> không coi là "chờ lên cổng"
+              x.up = ''; x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) — chưa ký lại XML 4750 trên HIS (B3)`;
+              ui.log(`📝 ${x.name}: ${x.upNote}`);
             } else if (x.his === 'error') {
               // Ký lại báo lỗi và cổng cũng chưa có -> giữ trạng thái lỗi để B3 ký lại
               x.up = ''; x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) — HS đang báo lỗi ký lại, cần ký lại ở B3`;
