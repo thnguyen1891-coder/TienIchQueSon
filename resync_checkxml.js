@@ -73,7 +73,8 @@
         const old = new Map((d[KEY] || []).map(x => [x.id, x]));
         const merged = list.map(x => {
           const o = old.get(x.id);
-          return o ? { ...x, gd: o.gd, gdNote: o.gdNote, his: o.his, hisNote: o.hisNote } : x;
+          // Giữ cả trạng thái B4/B5 (đã lên cổng, đã xác nhận đẩy) - mất thì B5 báo "chưa có HS nào đã lên cổng"
+          return o ? { ...x, gd: o.gd, gdNote: o.gdNote, his: o.his, hisNote: o.hisNote, up: o.up, upNote: o.upNote, pushed: o.pushed, pushTry: o.pushTry } : x;
         });
         const kept = merged.filter(x => old.has(x.id)).length;
         chrome.storage.local.set({ [KEY]: merged, bhytResyncAt: Date.now() }, () => {

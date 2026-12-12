@@ -100,8 +100,49 @@
     curKy = ky;
   }
   async function filterName(name) {
-    gv().AutoFilterByColumn('HO_TEN', name || '');
+    // Chuẩn hóa tên trước khi lọc (checkxml có thể dư khoảng trắng / chữ tổ hợp NFD -> cổng lọc không ra)
+    gv().AutoFilterByColumn('HO_TEN', String(name || '').normalize('NFC').replace(/\s+/g, ' ').trim());
     if (!await waitGrid()) throw new Error('Cổng lọc theo họ tên quá lâu');
+  }
+  // Kỳ cần tìm: tháng của ngày ra, rồi tháng kế tiếp (ra cuối tháng - thanh toán / quyết toán sang tháng sau)
+  function kysOf(ngayRa) {
+    const k = kyOf(ngayRa);
+    if (!k) return [];
+    const m = +k.mm, y = +k.yyyy;
+    const nx = m === 12 ? { mm: '01', yyyy: String(y + 1) } : { mm: String(m + 1).padStart(2, '0'), yyyy: String(y) };
+    return [k, nx];
+  }
+  const isHit = x => r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai);
+  // Các dòng khớp HS x trên MỌI trang của lưới (đã lọc theo tên). Dòng ở trang khác không còn tr -> chỉ dùng để đọc;
+  // muốn xóa thì gotoHit() về đúng trang.
+  async function hitsAllPages(x) {
+    const g = gv();
+    const pc = (g.GetPageCount && g.GetPageCount()) || 1;
+    if (pc <= 1) { const rows = readRows(); return { hits: rows.filter(isHit(x)).map(r => ({ ...r, page: 0 })), n: rows.length }; }
+    const hits = []; let n = 0;
+    for (let p = 0; p < pc && p < 20; p++) {
+      if (g.GetPageIndex() !== p) { g.GotoPage(p); if (!await waitGrid()) throw new Error('Cổng chuyển trang quá lâu'); }
+      const rows = readRows(); n += rows.length;
+      hits.push(...rows.filter(isHit(x)).map(r => ({ ...r, page: p })));
+    }
+    return { hits, n };
+  }
+  async function gotoHit(x, h) {
+    const g = gv();
+    if (g.GetPageIndex && g.GetPageIndex() !== h.page) { g.GotoPage(h.page); if (!await waitGrid()) throw new Error('Cổng chuyển trang quá lâu'); }
+    return readRows().filter(isHit(x))[0] || null;
+  }
+  // Tìm HS x ở các kỳ (tháng ra, tháng sau) với trạng thái tt/hs; dừng ở kỳ đầu tiên có dòng khớp
+  async function findOnPortal(x, tt, hs) {
+    let last = { hits: [], n: 0, ky: '' };
+    for (const { mm, yyyy } of kysOf(x.ngayRa)) {
+      await searchMonth(mm, yyyy, tt, hs);
+      await filterName(x.name);
+      const r = await hitsAllPages(x);
+      last = { ...r, ky: `${mm}/${yyyy}` };
+      if (r.hits.length) return last;
+    }
+    return last;
   }
   function headerIndex(text) {
     const root = document.getElementById('gvDanhSachHoSo');
@@ -217,18 +258,16 @@
       for (const x of todo) {
         if (stop) { ui.log('⛔ Đã dừng.'); break; }
         if (limit && deletedNow >= limit) { ui.log(`(Xóa thử: dừng sau ${limit} hồ sơ - kiểm tra trên cổng rồi bấm "Xóa trên cổng" để xóa tiếp)`); break; }
-        const { mm, yyyy } = kyOf(x.ngayRa) || {};
-        if (!mm) { x.gd = 'error'; x.gdNote = 'Thiếu ngày ra'; continue; }
+        if (!kyOf(x.ngayRa)) { x.gd = 'error'; x.gdNote = 'Thiếu ngày ra'; continue; }
         ui.status(`${x.name} (${x.ngayRa})`);
         try {
-          await searchMonth(mm, yyyy);
-          await filterName(x.name);
-          const rows = readRows();
-          const hit = rows.filter(r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai));
+          const f = await findOnPortal(x, 'Chưa đề nghị thanh toán', 'Hồ sơ đúng');
+          let hit = f.hits;
+          if (hit.length === 1) { const r = await gotoHit(x, hit[0]); hit = r ? [r] : []; }
           if (hit.length !== 1) {
-            x.gd = hit.length ? 'ambiguous' : 'notfound';
-            x.gdNote = hit.length ? `Cổng có ${hit.length} hồ sơ khớp -> không xóa` : `Không thấy HS "Hồ sơ đúng - Chưa đề nghị TT" trên cổng (kỳ ${mm}/${yyyy}, ${rows.length} HS cùng tên)`;
-            ui.log(`${hit.length ? '⚠' : '❔'} ${x.name}: ${x.gdNote}`);
+            x.gd = f.hits.length > 1 ? 'ambiguous' : 'notfound';
+            x.gdNote = f.hits.length > 1 ? `Cổng có ${f.hits.length} hồ sơ khớp -> không xóa` : `Không thấy HS "Hồ sơ đúng - Chưa đề nghị TT" trên cổng (kỳ ${kysOf(x.ngayRa).map(k => k.mm + '/' + k.yyyy).join(', ')}; ${f.n} HS cùng tên)`;
+            ui.log(`${f.hits.length > 1 ? '⚠' : '❔'} ${x.name}: ${x.gdNote}`);
           } else if (!hit[0].del) {
             x.gd = 'error'; x.gdNote = 'Hồ sơ không có nút Xóa (có thể đã đề nghị thanh toán)';
             ui.log(`❌ ${x.name}: ${x.gdNote}`);
@@ -240,7 +279,7 @@
             const msg = await deleteRow(hit[0]);
             // Kiểm tra lại trên lưới: hồ sơ khớp còn không
             await filterName(''); await filterName(x.name);
-            const still = readRows().filter(r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai));
+            const still = (await hitsAllPages(x)).hits;
             if (!still.length) { x.gd = 'deleted'; x.gdNote = ''; deletedNow++; ui.log(`🗑 ${x.name}: đã xóa${msg ? ' - ' + msg : ''}`); }
             else { x.gd = 'error'; x.gdNote = 'Chưa xóa được' + (msg ? ': ' + msg : ''); ui.log(`❌ ${x.name}: ${x.gdNote}`); }
           }
@@ -248,23 +287,27 @@
         if (!dry) await saveQueue(q);
       }
 
-      // LƯỢT 2 (chỉ kiểm tra, KHÔNG xóa): hồ sơ không thấy ở "Chưa đề nghị TT" -> tìm ở "Đã đề nghị thanh toán"
-      //  - có  -> 💰 đã đề nghị thanh toán: KHÔNG ký đẩy lại XML
-      //  - không -> 📤 không có trên cổng: vẫn ký đẩy lại XML như bình thường
+      // LƯỢT 2 (chỉ kiểm tra, KHÔNG xóa): hồ sơ không thấy ở "Hồ sơ đúng - Chưa đề nghị TT" -> tìm ở MỌI trạng thái
+      //  - đã đề nghị TT      -> 💰 KHÔNG ký đẩy lại XML
+      //  - có, trạng thái khác -> ❌ không ký đẩy lại (tránh 2 HS trên cổng), xem/xóa tay
+      //  - không có           -> 📤 không có trên cổng: ký đẩy lại XML như bình thường
       const nf = dry ? [] : q.filter(x => x.gd === 'notfound');
       if (nf.length && !stop) ui.log(`Kiểm tra ${nf.length} HS không thấy ở mục "Đã đề nghị thanh toán"...`);
       for (const x of nf) {
         if (stop) break;
-        const { mm, yyyy } = kyOf(x.ngayRa) || {};
-        if (!mm) continue;
-        ui.status(`Kiểm tra đã ĐNTT: ${x.name} (kỳ ${mm}/${yyyy})`);
+        if (!kyOf(x.ngayRa)) continue;
+        ui.status(`Kiểm tra đã ĐNTT / trạng thái khác: ${x.name}`);
         try {
-          await searchMonth(mm, yyyy, 'Đã đề nghị thanh toán');
-          await filterName(x.name);
-          const hit = readRows().filter(r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai));
-          if (hit.length) {
+          // Tìm ở MỌI trạng thái: HS đã ĐNTT có thể không còn "Hồ sơ đúng"; HS lỗi/cảnh báo chưa ĐNTT vẫn đang có trên cổng
+          const f = await findOnPortal(x, 'Tất cả', 'Tất cả');
+          const hit = f.hits;
+          if (hit.some(r => /Đã đề nghị/i.test(r.dntt))) {
             x.gd = 'paid'; x.gdNote = 'Đã đề nghị thanh toán trên cổng -> không đẩy lại XML'; x.his = 'skip'; x.hisNote = '';
             ui.log(`💰 ${x.name}: ${x.gdNote}`);
+          } else if (hit.length) {
+            // Có trên cổng nhưng không ở "Hồ sơ đúng - Chưa ĐNTT" (HS lỗi / cảnh báo...) -> KHÔNG ký đẩy lại (sẽ thành 2 HS)
+            x.gd = 'error'; x.gdNote = `Có trên cổng ở trạng thái khác (kỳ ${f.ky}${hit[0].ks ? ', ' + hit[0].ks : ''}) -> xem/xóa tay trên cổng rồi bấm "Tìm lại HS chưa xóa"`;
+            ui.log(`⚠ ${x.name}: ${x.gdNote}`);
           } else {
             x.gd = 'absent'; x.gdNote = 'Không có trên cổng -> ký đẩy lại XML';
             ui.log(`📤 ${x.name}: ${x.gdNote}`);
@@ -302,14 +345,11 @@
         for (const x of list) {
           if (stop) break;
           if (pass === 'any' && x.up !== 'notup') continue;
-          const { mm, yyyy } = kyOf(x.ngayRa) || {};
-          if (!mm) { if (pass === 'ok') ui.log(`❌ ${x.name}: thiếu ngày ra`); continue; }
-          ui.status(`${pass === 'ok' ? 'Kiểm tra' : 'Tìm ở mọi trạng thái'}: ${x.name} (kỳ ${mm}/${yyyy})`);
+          if (!kyOf(x.ngayRa)) { if (pass === 'ok') ui.log(`❌ ${x.name}: thiếu ngày ra`); continue; }
+          const kyTxt = kysOf(x.ngayRa).map(k => k.mm + '/' + k.yyyy).join(', ');
+          ui.status(`${pass === 'ok' ? 'Kiểm tra' : 'Tìm ở mọi trạng thái'}: ${x.name}`);
           try {
-            if (pass === 'ok') await searchMonth(mm, yyyy, 'Chưa đề nghị thanh toán', 'Hồ sơ đúng');
-            else await searchMonth(mm, yyyy, 'Tất cả', 'Tất cả');
-            await filterName(x.name);
-            const hit = readRows().filter(r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai));
+            const hit = (pass === 'ok' ? await findOnPortal(x, 'Chưa đề nghị thanh toán', 'Hồ sơ đúng') : await findOnPortal(x, 'Tất cả', 'Tất cả')).hits;
             // HS báo lỗi khi ký lại mà nay thấy trên cổng -> thật ra đã ký thành công
             const fixHis = () => {
               if (x.his === 'error') { x.his = 'done'; x.hisNote = ''; x.upNote += ' · HIS báo lỗi nhưng thực tế đã ký'; }
@@ -331,13 +371,13 @@
               ui.log(`⚠ ${x.name}: ${x.upNote}`);
             } else if (x.his === 'pending') {
               // Chưa ký lại (theo tiện ích) và cổng chưa có -> không coi là "chờ lên cổng"
-              x.up = ''; x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) — chưa ký lại XML 4750 trên HIS (B3)`;
+              x.up = ''; x.upNote = `Chưa thấy trên cổng (kỳ ${kyTxt}) — chưa ký lại XML 4750 trên HIS (B3)`;
               ui.log(`📝 ${x.name}: ${x.upNote}`);
             } else if (x.his === 'error') {
               // Ký lại báo lỗi và cổng cũng chưa có -> giữ trạng thái lỗi để B3 ký lại
-              x.up = ''; x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) — HS đang báo lỗi ký lại, cần ký lại ở B3`;
+              x.up = ''; x.upNote = `Chưa thấy trên cổng (kỳ ${kyTxt}) — HS đang báo lỗi ký lại, cần ký lại ở B3`;
               ui.log(`❌ ${x.name}: ${x.upNote}`);
-            } else { x.upNote = `Chưa thấy trên cổng (kỳ ${mm}/${yyyy}) -> chờ thêm rồi kiểm tra lại`; ui.log(`⏳ ${x.name}: ${x.upNote}`); }
+            } else { x.upNote = `Chưa thấy trên cổng (kỳ ${kyTxt}) -> chờ thêm rồi kiểm tra lại`; ui.log(`⏳ ${x.name}: ${x.upNote}`); }
           } catch (e) { ui.log(`❌ ${x.name}: ${e.message}`); }
           await saveQueue(q);
         }
