@@ -346,6 +346,7 @@
   async function render() {
     if (!panel) return;
     const q = await get(QKEY, []);
+    const cong = await get('kskCong', {});
     const run = await get(RKEY, { active: false });
     runEl.textContent = run.active ? `● Đang chạy Ký & đẩy lại${run.autoSign ? ' (tự xác nhận ký)' : ''}` : '';
     const a = await get(AKEY, { active: false });
@@ -364,7 +365,9 @@
       line.appendChild(el('span', '', `${x.name} (${x.year}) · ${x.ngayKham} — `));
       line.appendChild(el('span', `color:${color};font-weight:600`, STATUS[x.status] || x.status));
       if (x.note) line.appendChild(el('span', 'color:#777', ` · ${x.note}`));
-      if (x.portal) line.appendChild(el('span', 'color:#0f766e', ` · Nhật ký: ${x.portal}`));
+      if (x.portal) line.appendChild(el('span', `color:${/lỗi|thất bại|từ chối|chưa thấy|không hợp lệ|error|fail/i.test(x.portal) ? '#dc2626;font-weight:600' : '#0f766e'}`, ` · Nhật ký: ${x.portal}`));
+      const cg = cong[keyOf(x)];
+      if (cg) line.appendChild(el('span', `color:${cg.ok === 'yes' ? '#047857' : '#dc2626'};font-weight:600`, cg.ok === 'yes' ? ` · Có trên Cổng (${cg.st})` : ` · ${cg.ok === 'no' ? 'CHƯA CÓ TRÊN CỔNG' : cg.st}`));
       if (x.status === 'error' || x.status === 'delfail') {
         const a = el('a', 'margin-left:6px;color:#0f766e;cursor:pointer;text-decoration:underline', 'đã xử lý tay');
         a.title = 'Bạn đã tự ký/đẩy hồ sơ này → đánh dấu "Đã đẩy lại"';
@@ -404,9 +407,12 @@
       await set(QKEY, q); render();
     }));
     body.appendChild(btn('Dọn hồ sơ đã xong', '#0f766e', async () => {
-      const q = await get(QKEY, []);
-      const keep = q.filter((x) => x.status !== 'pushed');
-      if (!confirm(`Bỏ ${q.length - keep.length} hồ sơ "Đã đẩy lại" khỏi hàng đợi? (chỉ dọn danh sách trong tiện ích)`)) return;
+      // Chỉ dọn hồ sơ đã "Đối soát Cổng" thấy có trên Cổng — tránh mất dấu hồ sơ đẩy lỗi
+      const q = await get(QKEY, []); const c = await get('kskCong', {});
+      const keep = q.filter((x) => !(x.status === 'pushed' && c[keyOf(x)] && c[keyOf(x)].ok === 'yes'));
+      const waiting = q.filter((x) => x.status === 'pushed').length - (q.length - keep.length);
+      if (q.length === keep.length) { log(`Chưa có hồ sơ nào được xác nhận có trên Cổng${waiting ? ` (${waiting} hồ sơ "Đã đẩy lại" chưa đối soát)` : ''} — bấm "Đối soát Cổng" trên bảng của Cổng trước.`); return; }
+      if (!confirm(`Bỏ ${q.length - keep.length} hồ sơ đã xác nhận có trên Cổng khỏi hàng đợi? (chỉ dọn danh sách trong tiện ích)` + (waiting ? `\n${waiting} hồ sơ "Đã đẩy lại" chưa xác nhận sẽ được giữ lại.` : ''))) return;
       await set(QKEY, keep); render();
     }));
     const lab = el('label', 'display:block;margin:4px 0;color:#b91c1c');
@@ -424,7 +430,7 @@
   }
 
   chrome.storage.onChanged.addListener((c) => {
-    if (c[QKEY] || c[RKEY] || c[AKEY]) render();
+    if (c[QKEY] || c[RKEY] || c[AKEY] || c.kskCong) render();
     if (c[AKEY] && c[AKEY].newValue && c[AKEY].newValue.active &&
         (!c[AKEY].oldValue || !c[AKEY].oldValue.active || c[AKEY].oldValue.phase !== c[AKEY].newValue.phase)) setTimeout(autoTick, 800);
   });

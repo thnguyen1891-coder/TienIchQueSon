@@ -436,6 +436,101 @@
     } finally { verifying = false; render(); }
   }
 
+  // ================= ĐỐI SOÁT CỔNG =================
+  // Mọi phiếu tiện ích đã xóa trên Cổng (kskDone, giữ 60 ngày — còn cả khi đã dọn khỏi hàng đợi):
+  // lọc theo tên trên danh sách phiếu khám, tìm dòng trùng họ tên + năm sinh + ngày khám + CCCD.
+  // Kết quả lưu ở "kskCong": { key: { ok: 'yes'|'old'|'no'|'unsure', st, at } }. Chỉ đọc, không sửa gì trên Cổng.
+  const CKEY = 'kskCong', CFLAG = '__tiq_ksk_congcheck';
+  const ST_RE = /^(Trạng thái ký số|Tất cả.*|Chưa ký số|Đang thực hiện|Đã ký số)$/;
+  const getC = () => new Promise((r) => chrome.storage.local.get(CKEY, (o) => r(o[CKEY] || {})));
+  const setC = (c) => new Promise((r) => chrome.storage.local.set({ [CKEY]: c }, r));
+  const getDone = () => new Promise((r) => chrome.storage.local.get('kskDone', (o) => r(o.kskDone || {})));
+  const CONG_TXT = { yes: 'Có trên Cổng', old: 'Chỉ còn phiếu "Đang thực hiện"', no: 'CHƯA CÓ TRÊN CỔNG', unsure: 'Chưa kiểm tra được' };
+  const BAD_LOG = /lỗi|thất bại|từ chối|chưa thấy|không hợp lệ|error|fail/i;
+  const CONG_COLOR = { yes: '#047857', old: '#c2410c', no: '#dc2626', unsure: '#c2410c' };
+  const fromKey = (k) => { const [name, year, ngayKham, cccd] = k.split('|'); return { name, year, ngayKham, cccd }; };
+
+  // Đọc các lựa chọn của ô "Trạng thái ký số"
+  async function statusOptions() {
+    const c = [...document.querySelectorAll('[role=combobox]')].find((e) => ST_RE.test(e.innerText.trim()));
+    if (!c) return null;
+    fire(c, ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']);
+    const opts = await waitFor(() => { const o = [...document.querySelectorAll('[role=option]')]; return o.length ? o.map((x) => x.innerText.trim()) : null; }, 2000);
+    closeOverlays(); await sleep(400);
+    return { current: c.innerText.trim(), opts: opts || [] };
+  }
+
+  let congBusy = false;
+  async function congCheck() {
+    if (congBusy || busy) return;
+    if ((await getA()).active) { log('Đang chạy tự động — bấm "■ Dừng" trước khi đối soát.'); return; }
+    const done = await getDone();
+    const q = await getQ();
+    const keys = new Set(Object.keys(done));
+    q.filter((x) => ['deleted', 'pushed', 'error'].includes(x.status)).forEach((x) => keys.add(keyOf(x)));
+    const res0 = await getC();
+    const todo = [...keys].filter((k) => !res0[k] || res0[k].ok !== 'yes');
+    if (!todo.length) { log('Không có phiếu nào cần đối soát (tất cả đã xác nhận có trên Cổng).'); return; }
+    if (!/health-checkup/.test(location.pathname)) {
+      try { sessionStorage.setItem(CFLAG, '1'); } catch (e) {}
+      log('Đang mở danh sách phiếu khám trên Cổng…');
+      location.href = URL_CHECKUP; return;
+    }
+    congBusy = true; stopFlag = false;
+    try {
+      await waitSettled();
+      await pickSelect(/^\d+$/, '50');
+      await sleep(800); await waitSettled();
+      // Bỏ lọc trạng thái nếu có lựa chọn "Tất cả"; nếu không thì tìm lần lượt từng trạng thái.
+      const so = await statusOptions();
+      let passes = [null];
+      if (so && so.current !== 'Trạng thái ký số' && !/^Tất cả/.test(so.current)) {
+        const all = so.opts.find((t) => /^Tất cả/.test(t));
+        if (all && await pickSelect(ST_RE, all)) passes = [null];
+        else passes = so.opts.filter((t) => /ký số|Đang thực hiện/i.test(t) && !/^Trạng thái/.test(t));
+        if (!passes.length) passes = [null];
+      }
+      let n = 0, cNo = 0, cOld = 0, cUn = 0;
+      for (const k of todo) {
+        if (stopFlag) break;
+        const it = fromKey(k);
+        log(`Đối soát ${++n}/${todo.length}: ${it.name}…`);
+        const found = []; let unsure = '';
+        for (const st of passes) {
+          if (st && !(await pickSelect(ST_RE, st))) { unsure = `không chọn được lọc "${st}"`; break; }
+          if (!(await filterByName(it.name))) { unsure = 'Cổng không lọc được theo tên'; break; }
+          if (pageCount() > 1) { unsure = 'tìm theo tên ra nhiều trang — kiểm tra tay'; break; }
+          readRows().filter((r) => r.name === it.name && r.year === it.year && r.ngayKham === it.ngayKham && (!it.cccd || !r.cccd || r.cccd === it.cccd))
+            .forEach((r) => found.push(r.status));
+        }
+        const c = await getC();
+        const signed = found.filter((s) => !/Đang thực hiện/i.test(s));
+        let v;
+        if (signed.length) v = { ok: 'yes', st: signed.join(', ') };
+        else if (found.length) { v = { ok: 'old', st: 'phiếu còn "Đang thực hiện" (chưa ký lại hoặc phiếu cũ chưa xóa)' }; cOld++; }
+        else if (unsure) { v = { ok: 'unsure', st: unsure }; cUn++; }
+        else { v = { ok: 'no', st: 'không thấy phiếu nào cùng tên, năm sinh, ngày khám, CCCD' }; cNo++; }
+        c[k] = Object.assign(v, { at: Date.now() });
+        await setC(c);
+        render();
+      }
+      log(`Đối soát${stopFlag ? ' (đã dừng)' : ''}: ${n} phiếu — CHƯA CÓ ${cNo}, còn "Đang thực hiện" ${cOld}, chưa kiểm tra được ${cUn}.` + (cNo + cOld + cUn ? ' Bấm "Chép DS chưa có" để xử lý tay.' : ''));
+    } catch (e) {
+      log('Lỗi khi đối soát: ' + (e && e.message ? e.message : e));
+    } finally { congBusy = false; render(); }
+  }
+
+  async function copyMissing() {
+    const c = await getC();
+    const lines = Object.keys(c).filter((k) => c[k].ok !== 'yes').map((k) => {
+      const it = fromKey(k);
+      return `${it.name}\t${it.year}\t${it.ngayKham}\t${it.cccd}\t${CONG_TXT[c[k].ok] || c[k].ok}: ${c[k].st}`;
+    });
+    if (!lines.length) { log('Không có phiếu nào chưa có trên Cổng (theo lần đối soát gần nhất).'); return; }
+    try { await navigator.clipboard.writeText(lines.join('\n')); log(`Đã chép ${lines.length} phiếu — dán vào Excel để xử lý.`); }
+    catch (e) { log('Không chép được vào bộ nhớ tạm: ' + e.message); }
+  }
+
   let ticking = false;
   async function autoTick() {
     if (ticking) return;
@@ -491,6 +586,7 @@
     if (!panel) return;
     const q = await getQ();
     const a = await getA();
+    const cong = await getC();
     autoEl.textContent = a.active
       ? `● TỰ ĐỘNG — chu kỳ ${a.cycle || 1} · bước: ${PHASE_NAME[a.phase] || a.phase}${a.msg ? ' · ' + a.msg : ''}`
       : (a.msg ? `Tự động: ${a.msg}` : '');
@@ -506,10 +602,24 @@
       line.appendChild(el('span', '', `${x.name} (${x.year}) · ${x.ngayKham} — `));
       line.appendChild(el('span', `color:${color};font-weight:600`, STATUS[x.status] || x.status));
       if (x.note) line.appendChild(el('span', 'color:#777', ` · ${x.note}`));
-      if (x.portal) line.appendChild(el('span', 'color:#0f766e', ` · Nhật ký: ${x.portal}`));
+      if (x.portal) line.appendChild(el('span', `color:${BAD_LOG.test(x.portal) ? '#dc2626;font-weight:600' : '#0f766e'}`, ` · Nhật ký: ${x.portal}`));
+      const cg = cong[keyOf(x)];
+      if (cg) line.appendChild(el('span', `color:${CONG_COLOR[cg.ok] || '#333'};font-weight:600`, ` · ${CONG_TXT[cg.ok] || cg.ok}` + (cg.ok === 'yes' ? ` (${cg.st})` : '')));
       tbl.appendChild(line);
     });
     listEl.appendChild(tbl);
+    // Phiếu đã xóa trên Cổng, đã rời hàng đợi, mà đối soát chưa thấy lại → vẫn hiện để không sót
+    const inQ = new Set(q.map(keyOf));
+    const lost = Object.keys(cong).filter((k) => !inQ.has(k) && cong[k].ok !== 'yes');
+    if (lost.length) {
+      const box = el('div', 'margin-top:6px;padding:4px 6px;border:1px solid #fecaca;background:#fef2f2;border-radius:6px;max-height:140px;overflow:auto');
+      box.appendChild(el('div', 'color:#dc2626;font-weight:600', `Đã xóa trên Cổng, đã rời hàng đợi, chưa thấy lại trên Cổng: ${lost.length}`));
+      lost.forEach((k) => {
+        const it = fromKey(k);
+        box.appendChild(el('div', '', `${it.name} (${it.year}) · ${it.ngayKham} — ${CONG_TXT[cong[k].ok] || cong[k].ok}: ${cong[k].st}`));
+      });
+      listEl.appendChild(box);
+    }
   }
 
   const PANEL_PATH = /\/admin\/operation\/(health-checkup|health-data)/;
@@ -520,7 +630,7 @@
     const body = el('div', 'padding:8px 10px');
     head.onclick = () => { body.style.display = body.style.display === 'none' ? '' : 'none'; };
     body.appendChild(el('div', 'color:#555;margin-bottom:4px',
-      '① Lọc "Trạng thái ký số: Đang thực hiện", bấm Quét (mỗi trang một lần). ② Sang csdlyte bấm Đối chiếu. ③ Quay lại đây bấm Xóa (hồ sơ phải hiện trên trang đang xem). ④ Sang csdlyte bấm Ký & đẩy lại. ⑤ Quay lại đây bấm Kiểm tra Nhật ký.'));
+      '① Lọc "Trạng thái ký số: Đang thực hiện", bấm Quét (mỗi trang một lần). ② Sang csdlyte bấm Đối chiếu. ③ Quay lại đây bấm Xóa (hồ sơ phải hiện trên trang đang xem). ④ Sang csdlyte bấm Ký & đẩy lại. ⑤ Quay lại đây bấm Kiểm tra Nhật ký. ⑥ Sau vài phút bấm Đối soát Cổng để chắc phiếu đã có lại trên Cổng (chỉ đọc).'));
     const autoBox = el('div', 'margin:4px 0 6px;padding:6px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px');
     autoBox.appendChild(el('span', 'font-weight:600', 'Tự động toàn bộ — mỗi lượt '));
     batchInp = el('input', 'width:48px;margin:0 4px;padding:1px 4px;border:1px solid #ccc;border-radius:4px');
@@ -537,15 +647,20 @@
     body.appendChild(btn('Quét trang này', '#4338ca', () => scan()));
     body.appendChild(btn('Xóa hồ sơ đã khớp', '#dc2626', deleteMatched));
     body.appendChild(btn('Kiểm tra Nhật ký', '#0369a1', manualVerify));
+    body.appendChild(btn('Đối soát Cổng', '#7c3aed', congCheck));
+    body.appendChild(btn('Chép DS chưa có', '#a21caf', copyMissing));
     body.appendChild(btn('Dừng', '#6b7280', () => {
       stopFlag = true;
       chrome.storage.local.set({ [DKEY]: { active: false } });
       log('Sẽ dừng sau hồ sơ hiện tại…');
     }));
     body.appendChild(btn('Dọn hồ sơ đã xong', '#0f766e', async () => {
-      const q = await getQ();
-      const keep = q.filter((x) => x.status !== 'pushed');
-      if (!confirm(`Bỏ ${q.length - keep.length} hồ sơ "Đã đẩy lại" khỏi hàng đợi? (chỉ dọn danh sách trong tiện ích)`)) return;
+      // Chỉ dọn hồ sơ đã ĐỐI SOÁT thấy có trên Cổng — tránh mất dấu hồ sơ đẩy lỗi
+      const q = await getQ(); const c = await getC();
+      const keep = q.filter((x) => !(x.status === 'pushed' && c[keyOf(x)] && c[keyOf(x)].ok === 'yes'));
+      const waiting = q.filter((x) => x.status === 'pushed').length - (q.length - keep.length);
+      if (q.length === keep.length) { log(`Chưa có hồ sơ nào được xác nhận có trên Cổng${waiting ? ` (${waiting} hồ sơ "Đã đẩy lại" chưa đối soát)` : ''} — bấm "Đối soát Cổng" trước.`); return; }
+      if (!confirm(`Bỏ ${q.length - keep.length} hồ sơ đã xác nhận có trên Cổng khỏi hàng đợi? (chỉ dọn danh sách trong tiện ích)` + (waiting ? `\n${waiting} hồ sơ "Đã đẩy lại" chưa xác nhận sẽ được giữ lại.` : ''))) return;
       await setQ(keep); render();
     }));
     body.appendChild(btn('Xóa hàng đợi', '#9ca3af', async () => {
@@ -568,15 +683,18 @@
         await waitFor(() => document.querySelector('tbody tr'), 20000);
         let wantVerify = false;
         try { wantVerify = sessionStorage.getItem(VFLAG) === '1'; sessionStorage.removeItem(VFLAG); } catch (e) {}
+        let wantCong = false;
+        try { wantCong = sessionStorage.getItem(CFLAG) === '1'; sessionStorage.removeItem(CFLAG); } catch (e) {}
         const a = await getA();
         if (wantVerify && !a.active && /health-data/.test(location.pathname)) manualVerify();
+        else if (wantCong && !a.active && /health-checkup/.test(location.pathname)) congCheck();
         else autoTick();
       }
     });
   }
 
   chrome.storage.onChanged.addListener((c) => {
-    if (c[QKEY] || c[AKEY]) render();
+    if (c[QKEY] || c[AKEY] || c[CKEY]) render();
     if (c[AKEY] && c[AKEY].newValue && c[AKEY].newValue.active &&
         (!c[AKEY].oldValue || !c[AKEY].oldValue.active || c[AKEY].oldValue.phase !== c[AKEY].newValue.phase)) setTimeout(autoTick, 800);
   });
