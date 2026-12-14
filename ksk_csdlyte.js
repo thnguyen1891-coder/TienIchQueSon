@@ -410,7 +410,7 @@
       await set(QKEY, keep); render();
     }));
     const lab = el('label', 'display:block;margin:4px 0;color:#b91c1c');
-    autoBox = el('input'); autoBox.type = 'checkbox';
+    autoBox = el('input'); autoBox.type = 'checkbox'; autoBox.checked = true;
     lab.appendChild(autoBox);
     lab.appendChild(document.createTextNode(' Tự tick cam kết & bấm "Xác nhận ký số" (bỏ trống = bạn tự xác nhận từng hồ sơ)'));
     body.appendChild(lab);
