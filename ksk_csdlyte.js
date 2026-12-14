@@ -17,6 +17,11 @@
   const get = (k, d) => new Promise((r) => chrome.storage.local.get(k, (o) => r(o[k] ?? d)));
   const set = (k, v) => new Promise((r) => chrome.storage.local.set({ [k]: v }, r));
   const keyOf = (it) => [it.name, it.year, it.ngayKham, it.cccd].join('|');
+  // Tab hiện tại (hỏi background). Việc tự động / Ký & đẩy lại gắn với tab đã bắt đầu (tabId) — tab khác dùng bình thường.
+  const myTabP = new Promise((r) => {
+    try { chrome.runtime.sendMessage({ type: 'KSK_TAB_ID' }, (id) => { void chrome.runtime.lastError; r(id == null ? null : id); }); } catch (e) { r(null); }
+  });
+  const owns = (obj, tab) => tab == null || !obj || obj.tabId == null || obj.tabId === tab;
   const setAuto = (on) => { try { on ? sessionStorage.setItem(FLAG, '1') : sessionStorage.removeItem(FLAG); } catch (e) {} };
 
   const STATUS = {
@@ -160,6 +165,9 @@
   async function step() {
     const run = await get(RKEY, { active: false });
     if (!run.active) return;
+    const tab = await myTabP;
+    if (run.tabId == null && tab != null) { run.tabId = tab; await set(RKEY, run); } // bản cũ chưa ghi tab → tab này nhận
+    else if (!owns(run, tab)) { log('Ký & đẩy lại đang chạy ở tab khác — tab này dùng bình thường.'); return; }
     setAuto(true);
     if (location.pathname.startsWith('/login')) { log('Hết phiên — đăng nhập lại, tiến trình sẽ tự chạy tiếp.'); return; }
     await sleep(1200);
@@ -276,7 +284,7 @@
     if (!n) { log('Không có hồ sơ "Đã xóa – chờ ký". Xóa bên csdlksk trước.'); return; }
     const autoSign = autoBox.checked;
     if (autoSign && !confirm(`Tiện ích sẽ TỰ tick cam kết và bấm "Xác nhận ký số" cho ${n} hồ sơ.\nChữ ký số có giá trị pháp lý. Tiếp tục?`)) return;
-    await set(RKEY, { active: true, autoSign });
+    await set(RKEY, { active: true, autoSign, tabId: await myTabP });
     render();
     step();
   }
@@ -299,6 +307,9 @@
     if (ticking) return;
     const a = await get(AKEY, { active: false });
     if (!a.active) return;
+    const tab = await myTabP;
+    if (a.tabId == null && tab != null) await setA({ tabId: tab });
+    else if (!owns(a, tab)) { log('Tự động đang chạy ở tab khác — tab này dùng bình thường.'); return; }
     if (location.pathname.startsWith('/login')) { log('Hết phiên csdlyte — đăng nhập lại, tự động sẽ chạy tiếp.'); return; }
     ticking = true;
     try {
@@ -325,7 +336,7 @@
           }
         }
         if (again) await set(QKEY, q);
-        await set(RKEY, { active: true, autoSign: true, auto: true });
+        await set(RKEY, { active: true, autoSign: true, auto: true, tabId: await myTabP });
         render();
         step();
         return;

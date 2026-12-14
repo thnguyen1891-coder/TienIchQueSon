@@ -17,6 +17,11 @@
   const getQ = () => new Promise((r) => chrome.storage.local.get(QKEY, (o) => r(o[QKEY] || [])));
   const setQ = (q) => new Promise((r) => chrome.storage.local.set({ [QKEY]: q }, r));
   const keyOf = (it) => [it.name, it.year, it.ngayKham, it.cccd].join('|');
+  // Tab hiện tại (hỏi background). Việc tự động gắn với tab đã bấm Chạy (tabId) — tab khác không bị kéo theo.
+  const myTabP = new Promise((r) => {
+    try { chrome.runtime.sendMessage({ type: 'KSK_TAB_ID' }, (id) => { void chrome.runtime.lastError; r(id == null ? null : id); }); } catch (e) { r(null); }
+  });
+  const owns = (obj, tab) => tab == null || !obj || obj.tabId == null || obj.tabId === tab;
 
   const STATUS = {
     new: 'Chờ đối chiếu',
@@ -218,7 +223,8 @@
     // Lỗi cũ được thử lại từ đầu
     for (const x of q) if (x.status === 'delfail') { x.status = 'matched'; x.delTries = 0; }
     await setQ(q);
-    await new Promise((r) => chrome.storage.local.set({ [DKEY]: { active: true } }, r));
+    const tabId = await myTabP;
+    await new Promise((r) => chrome.storage.local.set({ [DKEY]: { active: true, tabId } }, r));
     runDeletes();
   }
 
@@ -371,7 +377,8 @@
     for (const x of q) if (x.status === 'delfail' && /không lọc được|bận|chậm/.test(x.note || '')) { x.status = 'matched'; x.delTries = 0; reset++; }
     if (reset) await setQ(q);
     if (!q.some((x) => x.status === 'matched')) return goPhase(q.some((x) => x.status === 'deleted') ? 'sign' : 'scan', 'Không có hồ sơ cần xóa');
-    await new Promise((r) => chrome.storage.local.set({ [DKEY]: { active: true } }, r));
+    const tabId = await myTabP;
+    await new Promise((r) => chrome.storage.local.set({ [DKEY]: { active: true, tabId } }, r));
     await waitSettled();
     runDeletes(); // khi xong sẽ tự chuyển sang bước "sign"
   }
@@ -536,6 +543,9 @@
     if (ticking) return;
     const a = await getA();
     if (!a.active) return;
+    const tab = await myTabP;
+    if (a.tabId == null && tab != null) await setA({ tabId: tab }); // bản cũ chưa ghi tab → tab này nhận
+    else if (!owns(a, tab)) { log('Tự động đang chạy ở tab khác — tab này dùng bình thường.'); return; }
     ticking = true;
     try {
       if (a.phase === 'match' || a.phase === 'sign') { location.href = URL_YTE; return; }
@@ -562,7 +572,7 @@
       '• Kiểm tra Nhật ký liên thông, rồi lặp lại đến khi hết.\n\n' +
       'Tab này sẽ tự chuyển qua lại giữa 2 trang — đừng đóng tab. Tiếp tục?')) return;
     await new Promise((r) => chrome.storage.local.set({ kskRun: { active: false } }, r));
-    await setA({ active: true, phase: 'scan', batch, cycle: 1, startedAt: Date.now(), msg: '' });
+    await setA({ active: true, phase: 'scan', batch, cycle: 1, startedAt: Date.now(), msg: '', tabId: await myTabP });
     render();
     autoTick();
   }
@@ -675,7 +685,7 @@
     render();
     // Tiếp tục lượt xóa đang dở (sau khi trang được tải lại)
     chrome.storage.local.get(DKEY, async (o) => {
-      if (o[DKEY] && o[DKEY].active && /health-checkup/.test(location.pathname)) {
+      if (o[DKEY] && o[DKEY].active && owns(o[DKEY], await myTabP) && /health-checkup/.test(location.pathname)) {
         log('Tiếp tục lượt xóa đang dở…');
         await waitFor(() => document.querySelector('tbody tr') && !/Loading/i.test(document.querySelector('tbody').innerText), 20000);
         runDeletes();

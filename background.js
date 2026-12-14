@@ -2736,3 +2736,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   return true;
 });
 
+// KSK ký lại: cho trang biết nó đang ở tab nào — chế độ tự động chỉ chạy trong tab đã bấm "Chạy",
+// các tab khác của Cổng/csdlyte dùng bình thường (không bị kéo sang trang khác).
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (!request || request.type !== 'KSK_TAB_ID') return;
+  sendResponse(sender && sender.tab ? sender.tab.id : null);
+});
+
