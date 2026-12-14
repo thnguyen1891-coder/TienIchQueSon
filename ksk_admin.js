@@ -380,8 +380,9 @@
     const m = (s || '').match(/(\d\d)\/(\d\d)\/(\d{4})\s+(\d\d):(\d\d)(?::(\d\d))?/);
     return m ? new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], +(m[6] || 0)).getTime() : 0;
   }
-  async function autoVerify(a) {
-    log('Tự động: kiểm tra Nhật ký liên thông…');
+  // Đọc bảng Nhật ký liên thông (50 dòng mới nhất) và ghi kết quả vào hồ sơ "Đã đẩy lại".
+  // manual = true: kiểm tra lại MỌI hồ sơ đã đẩy (kể cả đã kiểm tra), không chờ lần thứ 2.
+  async function verifyLog(manual) {
     await waitSettled();
     await pickSelect(/^\d+$/, '50');
     await sleep(1200); await waitSettled();
@@ -393,15 +394,46 @@
     }));
     const q = await getQ();
     let ok = 0, miss = 0;
-    for (const it of q.filter((x) => x.status === 'pushed' && !x.verified)) {
+    for (const it of q.filter((x) => x.status === 'pushed' && (manual || !x.verified))) {
       const t0 = (it.pushedAt || 0) - 10 * 60 * 1000;
       const r = rows.find((x) => x.name === it.name && x.t >= t0);
       if (r) { it.portal = `${r.st} · ${r.why}`; it.verified = true; ok++; }
-      else { it.vtries = (it.vtries || 0) + 1; if (it.vtries >= 2) { it.portal = 'chưa thấy trong Nhật ký'; it.verified = true; } miss++; }
+      else {
+        it.vtries = (it.vtries || 0) + 1;
+        if (manual || it.vtries >= 2) { it.portal = 'chưa thấy trong Nhật ký'; it.verified = true; }
+        miss++;
+      }
     }
     await setQ(q);
+    return { ok, miss };
+  }
+  async function autoVerify(a) {
+    log('Tự động: kiểm tra Nhật ký liên thông…');
+    const { ok, miss } = await verifyLog(false);
     await setA({ cycle: (a.cycle || 1) + 1 });
     await goPhase('scan', `Nhật ký: xác nhận ${ok}, chưa thấy ${miss}`);
+  }
+
+  // Nút "Kiểm tra Nhật ký" (làm tay): nếu chưa ở trang Nhật ký thì mở trang đó rồi tự kiểm tra sau khi tải xong.
+  const VFLAG = '__tiq_ksk_verify';
+  let verifying = false;
+  async function manualVerify() {
+    if (verifying) return;
+    const q = await getQ();
+    if (!q.some((x) => x.status === 'pushed')) { log('Chưa có hồ sơ "Đã đẩy lại" để kiểm tra.'); return; }
+    if (!/health-data/.test(location.pathname)) {
+      try { sessionStorage.setItem(VFLAG, '1'); } catch (e) {}
+      log('Đang mở trang Nhật ký liên thông…');
+      location.href = URL_LOG; return;
+    }
+    verifying = true;
+    try {
+      log('Đang kiểm tra Nhật ký liên thông…');
+      const { ok, miss } = await verifyLog(true);
+      log(`Nhật ký: xác nhận ${ok}, chưa thấy ${miss} (xem cột "Nhật ký" bên dưới).`);
+    } catch (e) {
+      log('Lỗi khi kiểm tra Nhật ký: ' + (e && e.message ? e.message : e));
+    } finally { verifying = false; render(); }
   }
 
   let ticking = false;
@@ -488,7 +520,7 @@
     const body = el('div', 'padding:8px 10px');
     head.onclick = () => { body.style.display = body.style.display === 'none' ? '' : 'none'; };
     body.appendChild(el('div', 'color:#555;margin-bottom:4px',
-      '① Lọc "Trạng thái ký số: Đang thực hiện", bấm Quét (mỗi trang một lần). ② Sang csdlyte bấm Đối chiếu. ③ Quay lại đây bấm Xóa (hồ sơ phải hiện trên trang đang xem). ④ Sang csdlyte bấm Ký & đẩy lại.'));
+      '① Lọc "Trạng thái ký số: Đang thực hiện", bấm Quét (mỗi trang một lần). ② Sang csdlyte bấm Đối chiếu. ③ Quay lại đây bấm Xóa (hồ sơ phải hiện trên trang đang xem). ④ Sang csdlyte bấm Ký & đẩy lại. ⑤ Quay lại đây bấm Kiểm tra Nhật ký.'));
     const autoBox = el('div', 'margin:4px 0 6px;padding:6px;border:1px solid #fde68a;background:#fffbeb;border-radius:8px');
     autoBox.appendChild(el('span', 'font-weight:600', 'Tự động toàn bộ — mỗi lượt '));
     batchInp = el('input', 'width:48px;margin:0 4px;padding:1px 4px;border:1px solid #ccc;border-radius:4px');
@@ -504,6 +536,7 @@
     body.appendChild(el('div', 'color:#777;margin:2px 0', 'Làm tay từng bước:'));
     body.appendChild(btn('Quét trang này', '#4338ca', () => scan()));
     body.appendChild(btn('Xóa hồ sơ đã khớp', '#dc2626', deleteMatched));
+    body.appendChild(btn('Kiểm tra Nhật ký', '#0369a1', manualVerify));
     body.appendChild(btn('Dừng', '#6b7280', () => {
       stopFlag = true;
       chrome.storage.local.set({ [DKEY]: { active: false } });
@@ -533,7 +566,11 @@
         runDeletes();
       } else {
         await waitFor(() => document.querySelector('tbody tr'), 20000);
-        autoTick();
+        let wantVerify = false;
+        try { wantVerify = sessionStorage.getItem(VFLAG) === '1'; sessionStorage.removeItem(VFLAG); } catch (e) {}
+        const a = await getA();
+        if (wantVerify && !a.active && /health-data/.test(location.pathname)) manualVerify();
+        else autoTick();
       }
     });
   }
