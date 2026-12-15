@@ -1089,7 +1089,8 @@
     for (const d of done) {
       const r = ruleOf(d.ten);
       if (!(r && r.chung)) addIv(ivP, d.p, [d.bd, d.kt + (r ? r.nghi || 0 : 0), d]);
-      const m = mays.find(m => m.id === d.may); if (m) addIv(ivM, m.code, [d.bd, d.kt, d]);
+      // máy bận tới hết phút KT (ca sau trên cùng máy từ KT + 1)
+      const m = mays.find(m => m.id === d.may); if (m) addIv(ivM, m.code, [d.bd, d.kt + 1, d]);
     }
     const ent = new Map();
     const get = d => { if (!ent.has(d)) ent.set(d, { d, ly: [], p: d.p, may: d.may, bd: d.bd, kt: d.kt }); return ent.get(d); };
@@ -1133,6 +1134,39 @@
         } else e.ly.push(`${shortName(p)} trùng giờ với ${(v === A ? B : A).bn.TENBENHNHAN} - không còn ai cùng nhóm rảnh lúc ${hm(v.bd)}`);
       }
     }
+    // Cùng máy: ca sau bắt đầu trùng/trước phút KT ca trước (VD KT 10:21, BĐ 10:21) -> dời ca sau 1-5 phút
+    // (vẫn sau giờ chỉ định; người làm, BN, máy rảnh). Không áp dụng máy chạy theo mẻ (sắc thuốc).
+    const posOf = o => { const eo = ent.get(o); return eo && eo.bd != null ? [eo.bd, eo.kt] : [o.bd, o.kt]; };
+    const bnBad = (d, b, dur) => done.some(o => {
+      if (o === d || o.bn.MABENHNHAN !== d.bn.MABENHNHAN) return false;
+      const [ob, ok] = posOf(o), ro = ruleOf(o.ten);
+      if ([ob, ok].map(Math.floor).some(m => m === Math.floor(b) || m === Math.floor(b + dur))) return true; // R-DUP-DVKT-001
+      return !(ro && ro.chung) && b < ok && ob < b + dur;
+    });
+    for (const [code, list] of ivM) {
+      const m = mays.find(x => x.code === code);
+      if (!m) continue;
+      const items = list.filter(iv => { const r = ruleOf(iv[2].ten); return !(r && r.chung); }).sort((a, b) => a[0] - b[0]);
+      for (const [idx, iv] of items.entries()) {
+        const d = iv[2], r = ruleOf(d.ten);
+        const truoc = items.slice(0, idx); // các ca xếp trước ca này trên máy (theo giờ BĐ)
+        if (mayFree(truoc, iv[0], iv[1], m.cap) == null) continue;
+        const prev = truoc.filter(o => iv[0] < o[1]).sort((a, b) => b[1] - a[1])[0];
+        const dur = d.kt - d.bd, p = (ent.get(d) && ent.get(d).p) || d.p;
+        const pIv = (ivP.get(p) || []).find(x => x[2] === d);
+        const okAt = b => b > (d.cd ?? -1e9) && !bnBad(d, b, dur)
+          && !clash((ivP.get(p) || []).filter(x => x[2] !== d), b, b + dur + (r ? r.nghi || 0 : 0))
+          && mayFree(items.filter(o => o !== iv), b, b + dur + 1, m.cap) == null;
+        const b = [1, 2, 3, 4, 5].map(s => iv[0] + s).find(okAt);
+        const e = get(d);
+        const voi = prev ? ` với ${prev[2].bn.TENBENHNHAN} (KT ${hm(Math.floor(prev[1] - 1))})` : '';
+        if (b != null) {
+          e.ly.push(`máy ${m.ten} nối liền/trùng giờ${voi} -> ${hm(b)}-${hm(b + dur)}`);
+          e.bd = b; e.kt = b + dur; iv[0] = b; iv[1] = b + dur + 1;
+          if (pIv) { pIv[0] = b; pIv[1] = b + dur + (r ? r.nghi || 0 : 0); }
+        } else e.ly.push(`máy ${m.ten} nối liền/trùng giờ${voi} - không tự dời được`);
+      }
+    }
     // cùng BN: mốc BĐ/KT trùng phút (R-DUP-DVKT-001) -> lùi ca KHÔNG phải sắc thuốc 1-5 phút (vẫn sau giờ chỉ định, người/máy rảnh)
     const byBn = new Map();
     for (const d of done) addIv(byBn, d.bn.MABENHNHAN, d);
@@ -1146,7 +1180,7 @@
       const p = (e0 && e0.p) || d.p, m = mays.find(m => m.id === ((e0 && e0.may) || d.may));
       const ok = b => b > (d.cd ?? -1e9) && !hit(b)
         && !clash((ivP.get(p) || []).filter(iv => iv[2] !== d), b, b + dur + (r.nghi || 0))
-        && (!m || mayFree((ivM.get(m.code) || []).filter(iv => iv[2] !== d), b, b + dur, m.cap) == null);
+        && (!m || mayFree((ivM.get(m.code) || []).filter(iv => iv[2] !== d), b, b + dur + 1, m.cap) == null);
       const b = [-1, 1, -2, 2, -3, 3, -5, 5].map(s => bd0 + s).find(ok);
       const e = get(d);
       if (b != null) { e.ly.push(`BN trùng phút BĐ/KT với dịch vụ khác -> ${hm(b)}-${hm(b + dur)}`); e.bd = b; e.kt = b + dur; }
@@ -1163,9 +1197,9 @@
       const fav = cfg.mayCuaNguoi[p] || {};
       const cand = mays.filter(m => r.may.includes(m.type)).sort((a, b) => (r.may.some(t => fav[t] === b.id) ? 1 : 0) - (r.may.some(t => fav[t] === a.id) ? 1 : 0));
       if (!cand.length) continue;
-      const m = r.chung ? cand[0] : cand.find(m => mayFree(ivM.get(m.code), d.bd, d.kt, m.cap) == null);
+      const m = r.chung ? cand[0] : cand.find(m => mayFree(ivM.get(m.code), d.bd, d.kt + 1, m.cap) == null);
       const e = get(d);
-      if (m) { e.may = m.id; e.ly.push(`thiếu máy -> ${m.ten}`); if (!r.chung) addIv(ivM, m.code, [d.bd, d.kt, d]); }
+      if (m) { e.may = m.id; e.ly.push(`thiếu máy -> ${m.ten}`); if (!r.chung) addIv(ivM, m.code, [d.bd, d.kt + 1, d]); }
       else e.ly.push('thiếu máy - không còn máy cùng loại rảnh');
     }
     const l = low(loc || '').trim();
@@ -1802,7 +1836,8 @@
       const rows = [...byCode.values()].map(g => {
         const js = jobs.filter(j => g.ids.includes(j.may));
         const use = new Uint8Array(1440);
-        js.forEach(j => { for (let t = Math.max(0, Math.floor(j.bd)); t < Math.min(1440, Math.ceil(j.kt)); t++) use[t]++; });
+        // máy bận cả phút KT (ca sau trên cùng máy từ KT + 1)
+        js.forEach(j => { for (let t = Math.max(0, Math.floor(j.bd)); t < Math.min(1440, Math.floor(j.kt) + 1); t++) use[t]++; });
         const free = [], from = today ? nowM : 0;
         let used = 0, freeAll = 0, freeLeft = 0;
         for (const [a, b] of S) {
