@@ -365,7 +365,8 @@
       if (j.p && !shared) Busy.add(this.p, j.p, [j.bd, j.kt + (rule ? rule.nghi : 0)]);
       if (j.p) this.cnt.set(j.p, (this.cnt.get(j.p) || 0) + 1);
       const mc = mays.find(m => m.id === j.may);
-      if (mc) Busy.add(this.m, mc.code, [j.bd, j.kt]);
+      // Máy bận tới hết phút KT: ca sau trên cùng máy bắt đầu từ KT + 1 phút (VD ca trước KT 10:21 -> ca sau BĐ 10:22)
+      if (mc) Busy.add(this.m, mc.code, [j.bd, j.kt + 1]);
       if (!shared) Busy.add(this.b, j.bn.MABENHNHAN, [j.bd, j.kt]);
       const mk = this.marks(j.bn.MABENHNHAN); mk.add(Math.floor(j.bd)); mk.add(Math.floor(j.kt));
     }
@@ -582,12 +583,20 @@
           add(a, `BN trùng phút ${t} với ${b.j.ten} - CHECKXML R-DUP-DVKT-001`); add(b, `BN trùng phút ${t} với ${a.j.ten} - CHECKXML R-DUP-DVKT-001`);
         }
       }
+      // Cùng 1 máy (1 BN/lúc): ca sau phải bắt đầu SAU phút kết thúc ca trước (KT 10:21 -> BĐ từ 10:22)
+      {
+        const ma = mays.find(m => m.id === a.may), mb = mays.find(m => m.id === b.may);
+        const [as, ae, bs, be] = [a.bd, a.kt, b.bd, b.kt].map(Math.floor);
+        if (ma && mb && ma.code === mb.code && ma.cap <= 1 && as <= be && bs <= ae) {
+          const cham = !(a.bd < b.kt && b.bd < a.kt); // chỉ chạm phút (KT ca này = BĐ ca kia)
+          add(a, `máy ${ma.ten} ${cham ? 'nối liền phút ' + hm(as === be ? as : ae) : 'trùng giờ'} với ${b.j.bn.TENBENHNHAN}`);
+          add(b, `máy ${mb.ten} ${cham ? 'nối liền phút ' + hm(as === be ? as : ae) : 'trùng giờ'} với ${a.j.bn.TENBENHNHAN}`);
+        }
+      }
       if (!(a.bd < b.kt && b.bd < a.kt)) continue;
       const sh = (a.rule && a.rule.chung) || (b.rule && b.rule.chung);
       if (a.p && a.p === b.p && !sh) { add(a, `${shortName(a.p)} trùng giờ với ${b.j.bn.TENBENHNHAN}`); add(b, `${shortName(b.p)} trùng giờ với ${a.j.bn.TENBENHNHAN}`); }
       if (!sh && a.j.bn.MABENHNHAN === b.j.bn.MABENHNHAN) { add(a, `BN trùng giờ với ${b.j.ten}`); add(b, `BN trùng giờ với ${a.j.ten}`); }
-      const ma = mays.find(m => m.id === a.may), mb = mays.find(m => m.id === b.may);
-      if (ma && mb && ma.code === mb.code && ma.cap <= 1) { add(a, `máy ${ma.ten} trùng giờ`); add(b, `máy ${mb.ten} trùng giờ`); }
     }
     return issues;
   }
