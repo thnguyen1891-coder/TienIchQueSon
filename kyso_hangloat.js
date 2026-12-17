@@ -1411,8 +1411,18 @@
 
   async function signHsbaRow(ctx, tr, n, keys, dryRun) {
     const signed = signedRolesText(tr); // "... đã ký" dưới tên phiếu
-    const todo = keys.filter(k => !HSBA_ROLES[k].optRe.test(signed));
+    let todo = keys.filter(k => !HSBA_ROLES[k].optRe.test(signed));
     if (!todo.length) return { code: 'HSBA', result: 'skip', note: `Trang ${n}: đã ký (${signed.trim() || 'đủ vai trò'})` };
+    // Trang 1: Trưởng khoa ký -> Giám đốc mới được ký -> Giám đốc ký -> mới đóng dấu (dấu ký lượt riêng sau Giám đốc)
+    if (n === 1) {
+      const da = k => HSBA_ROLES[k].optRe.test(signed);
+      const coSan = signed.trim() ? ` (đã có: ${signed.trim()})` : '';
+      const chan = [];
+      if (todo.includes('GD') && !da('TK') && !todo.includes('TK')) { todo = todo.filter(k => k !== 'GD'); chan.push('Giám đốc chỉ ký sau Trưởng khoa - Trưởng khoa chưa ký'); }
+      if (todo.includes('CD') && !da('GD')) { todo = todo.filter(k => k !== 'CD'); chan.push('Chỉ đóng dấu sau khi Giám đốc đã ký - Giám đốc chưa ký'); }
+      if (chan.length) ctx.log(`    ⏭ Trang 1: ${chan.join('; ')}${coSan}`);
+      if (!todo.length) return { code: 'HSBA', result: 'skip', note: `Trang 1: ${chan.join('; ')}${coSan}` };
+    }
     const { btn, why } = findSignButton(tr);
     if (!btn) return { code: 'HSBA', result: 'error', note: `Trang ${n}: ${why}` };
     ctx.log(`  BA: Trang ${n} - mở trình ký (${todo.map(k => HSBA_ROLES[k].label).join(' + ')})...`);
