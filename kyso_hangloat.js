@@ -1012,6 +1012,16 @@
     if (todo.includes('KT') && !todo.includes('NV') && !PDF_ROLES.NV.optRe.test(signed)) {
       return { code, result: 'skip', note: 'Kế toán chỉ ký được sau Nhân viên lập phiếu -> tích thêm "Nhân viên lập phiếu" để ký cùng lượt' };
     }
+    // Giấy ra viện: Trưởng khoa ký -> Giám đốc mới được ký -> Giám đốc ký -> mới đóng dấu
+    if (code === 'GRV') {
+      const da = k => PDF_ROLES[k].optRe.test(signed);
+      if (todo.includes('GD') && !da('TK') && !todo.includes('TK')) {
+        return { code, result: 'skip', note: `Giám đốc chỉ ký sau Trưởng khoa - Trưởng khoa chưa ký${signed.trim() ? ` (đã có: ${signed.trim()})` : ''}` };
+      }
+      if (todo.includes('CD') && !da('GD')) {
+        return { code, result: 'skip', note: `Chỉ đóng dấu sau khi Giám đốc đã ký - Giám đốc chưa ký${signed.trim() ? ` (đã có: ${signed.trim()})` : ''}` };
+      }
+    }
     const kinds = new Set(todo.map(k => PDF_ROLES[k].tpl).filter(Boolean));
     if (kinds.size > 1) {
       return { code, result: 'error', note: `Không ký chung 1 lượt ${todo.map(k => PDF_ROLES[k].label).join(' + ')}: HIS dùng 1 ảnh mẫu cho mọi chữ ký trong lượt -> con dấu và chữ ký tay phải ký bằng 2 tài khoản (mỗi tài khoản tick 1 vai trò)` };
