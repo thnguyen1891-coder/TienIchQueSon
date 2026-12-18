@@ -540,6 +540,8 @@
       try { it.current = await readMapped(it); } catch (e) { it.current = null; }
       const cur = (it.current || []).map(normCode).sort().join(';');
       const prop = it.codes.map(normCode).sort().join(';');
+      it.propStatus = it.status;
+      it.propHow = it.how;
       it.how = 'Hiện tại: ' + (it.current || []).join(';') + (it.status ? ' | Đề xuất (' + it.status + '): ' + it.codes.join(';') : '');
       it.status = !prop || it.bad.length ? ST.MAPPED : cur === prop ? ST.MAPPED_OK : ST.MAPPED_DIFF;
     }
@@ -564,6 +566,32 @@
       if (k && d[k] != null) String(d[k]).split(';').map((x) => x.trim()).filter(Boolean).forEach((x) => codes.push(x));
     }
     return [...new Set(codes)];
+  }
+
+  // Xóa toàn bộ ICD9 đã map của 1 DV (HIS xóa từng mã), rồi đọc lại để xác nhận đã trống
+  async function deleteOne(it) {
+    const before = await readMapped(it);
+    if (!before.length) { it.daMap = false; it.current = []; return before; }
+    for (const code of before) {
+      const body = new URLSearchParams();
+      body.set('maDV', it.maDV);
+      body.set('maIcd', code);
+      body.set('loaiDV', it.loai);
+      const r = await fetch('xoa-icd-da-map', {
+        method: 'POST', credentials: 'same-origin', body,
+        headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/javascript, */*; q=0.01' },
+      });
+      const t = await r.text();
+      let j = null;
+      try { j = JSON.parse(t); } catch (e) { /* */ }
+      if (r.ok && !j) throw new Error('Phản hồi xóa không phải JSON (phiên đăng nhập hết hạn?)');
+      if (!r.ok || !j || j.STATUS !== 'SUCCESS') throw new Error('Xóa ' + code + ': ' + ((j && j.MESSAGE) || 'HTTP ' + r.status));
+    }
+    const after = await readMapped(it);
+    if (after.length) throw new Error('Đã xóa nhưng đọc lại vẫn còn "' + after.join(';') + '"');
+    it.daMap = false;
+    it.current = [];
+    return before;
   }
 
   async function saveOne(it) {
@@ -650,6 +678,7 @@
         <button class="p" data-a="scan">1. Quét & đối chiếu (chỉ đọc)</button>
         <button data-a="one" disabled>2. Lưu thử 1 dòng</button>
         <button class="w" data-a="all" disabled>3. Lưu tất cả đã chọn</button>
+        <button class="w" data-a="del" disabled title="Xóa toàn bộ ICD9 đã map của các DV đang tick (chỉ DV đã map). Bấm 2 lần trong 10 giây.">Xóa map đã chọn</button>
         <button data-a="stop" disabled>Dừng</button>
         <button data-a="xls" disabled>Xuất Excel</button>
         <span class="prog"></span>
@@ -684,6 +713,7 @@
       $('[data-a=scan]').disabled = running;
       $('[data-a=one]').disabled = running || !S.items.length;
       $('[data-a=all]').disabled = running || !S.items.length;
+      $('[data-a=del]').disabled = running || !S.items.length;
       $('[data-a=stop]').disabled = !running;
       $('[data-a=xls]').disabled = running || !S.items.length;
     };
@@ -693,7 +723,8 @@
       return S.items.filter((it) => {
         if (S.filter === 'SEL' && !it.sel) return false;
         if (S.filter === 'ERR' && !/^✗/.test(it.result)) return false;
-        if (S.filter !== 'ALL' && S.filter !== 'SEL' && S.filter !== 'ERR' && it.status !== S.filter) return false;
+        if (S.filter === 'DAMAP' && !it.daMap) return false;
+        if (!['ALL', 'SEL', 'ERR', 'DAMAP'].includes(S.filter) && it.status !== S.filter) return false;
         if (q && !keyAscii(it.ten + ' ' + it.maDV + ' ' + it.codes.join(' ') + ' ' + it.ten4350).includes(q)) return false;
         return true;
       });
@@ -706,9 +737,13 @@
       const err = S.items.filter((x) => /^✗/.test(x.result)).length;
       const parts = [['ALL', 'Tất cả', S.items.length], ['SEL', 'Đang chọn', sel]];
       for (const s of Object.values(ST)) if (cnt[s]) parts.push([s, s, cnt[s]]);
-      if (err) parts.push(['ERR', 'Lỗi lưu', err]);
+      const dm = S.items.filter((x) => x.daMap).length;
+      if (dm) parts.push(['DAMAP', 'Đang có map trên HIS', dm]);
+      if (err) parts.push(['ERR', 'Lỗi', err]);
       $('.sum').innerHTML = parts.map(([k, l, n]) => `<span data-f="${esc(k)}" class="${S.filter === k ? 'on' : ''}">${esc(l)}: <b>${n}</b></span>`).join('');
-      $('[data-a=all]').textContent = '3. Lưu tất cả đã chọn (' + sel + ')';
+      const noOw = $('[data-o=unmapped]').checked;
+      $('[data-a=all]').textContent = '3. Lưu tất cả đã chọn (' + S.items.filter((x) => x.sel && !x.savedOk && x.icd.length > 0 && !x.bad.length && !(noOw && x.daMap)).length + ')';
+      $('[data-a=del]').textContent = 'Xóa map đã chọn (' + S.items.filter((x) => x.sel && x.daMap).length + ')';
     }
 
     function rowHtml(it, i) {
@@ -740,6 +775,26 @@
       summary();
     }
 
+    // Dòng chọn được: có mã hợp lệ để lưu, hoặc đã map (để xóa)
+    const selectable = (it) => it.daMap || (it.icd.length > 0 && !it.bad.length);
+    // Nút nguy hiểm: bấm 2 lần trong 10 giây
+    function armed(btn, key, msg) {
+      const now = performance.now();
+      if (S.armKey !== key || now - S.armed > 10000) {
+        S.armKey = key;
+        S.armed = now;
+        P.querySelectorAll('button.armed').forEach((b) => b.classList.remove('armed'));
+        btn.classList.add('armed');
+        log(msg, 'warn');
+        setTimeout(() => btn.classList.remove('armed'), 10000);
+        return false;
+      }
+      S.armKey = '';
+      S.armed = 0;
+      btn.classList.remove('armed');
+      return true;
+    }
+
     P.addEventListener('click', async (e) => {
       const f = e.target.closest('[data-f]');
       if (f) { S.filter = f.dataset.f; S.show = 300; render(); return; }
@@ -748,8 +803,42 @@
       if (a === 'close') P.style.display = 'none';
       else if (a === 'more') { S.show += 500; render(); }
       else if (a === 'selgrp' || a === 'unselgrp') {
-        for (const it of visible()) it.sel = a === 'selgrp' && it.icd.length > 0 && !it.bad.length;
+        for (const it of visible()) it.sel = a === 'selgrp' && selectable(it);
         render();
+      } else if (a === 'del') {
+        const queue = S.items.filter((x) => x.sel && x.daMap);
+        if (!queue.length) { log('Chưa tick DV nào ĐÃ MAP để xóa (lọc nhóm "Đã map..." rồi tick).', 'warn'); return; }
+        if (!armed(e.target, 'del', 'Bấm "Xóa map đã chọn" lần nữa trong 10 giây để XÓA toàn bộ ICD9 đã map của ' + queue.length + ' DV trên HIS.')) return;
+        S.running = true; S.stop = false; btns(true);
+        let ok = 0, fail = 0, failRun = 0;
+        for (let k = 0; k < queue.length; k++) {
+          if (S.stop) { log('Đã dừng.', 'warn'); break; }
+          const it = queue[k];
+          progress(`Xóa ${k + 1}/${queue.length}: [${it.maDV}] ${it.ten}`);
+          try {
+            const before = await deleteOne(it);
+            it.result = '✓ Đã xóa map' + (before.length ? ' (trước: ' + before.join(';') + ')' : ' (vốn đã trống)');
+            it.savedOk = false;
+            it.sel = false;
+            it.status = it.propStatus || ST.NONE;
+            it.how = it.propHow != null ? it.propHow : it.how;
+            ok++;
+            failRun = 0;
+          } catch (err) {
+            it.result = '✗ ' + err.message;
+            fail++;
+            log(`✗ Xóa [${it.maDV}] ${it.ten}: ${err.message}`, 'err');
+            if (/HTTP 40[13]|đăng nhập|login|JSON/i.test(err.message) || ++failRun >= 5) {
+              log('Dừng xóa: ' + (failRun >= 5 ? '5 dòng lỗi liên tiếp' : 'phiên đăng nhập HIS có vấn đề') + '.', 'err');
+              rerenderRow(S.items.indexOf(it));
+              break;
+            }
+          }
+          rerenderRow(S.items.indexOf(it));
+          await sleep(120);
+        }
+        log(`Kết thúc xóa: thành công ${ok}, lỗi ${fail}.`, fail ? 'warn' : 'ok');
+        S.running = false; progress(''); btns(false); render();
       } else if (a === 'stop') { S.stop = true; log('Đang dừng sau dòng hiện tại...', 'warn'); }
       else if (a === 'scan') {
         const loai = [...P.querySelectorAll('[data-l]:checked')].map((x) => x.dataset.l);
@@ -763,18 +852,12 @@
         } catch (err) { log('Lỗi quét: ' + err.message, 'err'); }
         S.running = false; progress(''); btns(false); render();
       } else if (a === 'one' || a === 'all') {
-        if (a === 'all') {
-          const now = performance.now();
-          if (!S.armed || now - S.armed > 10000) {
-            S.armed = now;
-            e.target.classList.add('armed');
-            log('Bấm "Lưu tất cả" lần nữa trong 10 giây để lưu ' + S.items.filter((x) => x.sel && !/^✓/.test(x.result)).length + ' dòng lên HIS.', 'warn');
-            setTimeout(() => e.target.classList.remove('armed'), 10000);
-            return;
-          }
-          S.armed = 0; e.target.classList.remove('armed');
-        }
-        let queue = S.items.filter((x) => x.sel && !/^✓/.test(x.result));
+        const noOverwrite = $('[data-o=unmapped]').checked;
+        const canSave = (x) => x.sel && !x.savedOk && x.icd.length > 0 && !x.bad.length && !(noOverwrite && x.daMap);
+        const skipped = S.items.filter((x) => x.sel && noOverwrite && x.daMap && !x.savedOk).length;
+        if (skipped) log(skipped + ' DV đã map đang tick sẽ KHÔNG lưu đè (bỏ tick "Không ghi đè DV đã map" nếu muốn ghi đè).', 'warn');
+        if (a === 'all' && !armed(e.target, 'all', 'Bấm "Lưu tất cả" lần nữa trong 10 giây để lưu ' + S.items.filter(canSave).length + ' dòng lên HIS.')) return;
+        let queue = S.items.filter(canSave);
         if (a === 'one') queue = queue.slice(0, 1);
         if (!queue.length) { log('Không có dòng nào được chọn.', 'warn'); return; }
         S.running = true; S.stop = false; btns(true);
@@ -786,6 +869,7 @@
           try {
             const got = await saveOne(it);
             it.result = '✓ Đã lưu, đọc lại: ' + got.join(';');
+            it.savedOk = true;
             it.sel = false;
             ok++;
             failRun = 0;
@@ -811,7 +895,8 @@
     P.addEventListener('change', (e) => {
       const t = e.target;
       if (t.dataset.s != null) { S.items[+t.dataset.s].sel = t.checked; summary(); }
-      else if (t.dataset.a === 'selall') { for (const it of visible().slice(0, S.show)) it.sel = t.checked && it.icd.length > 0 && !it.bad.length; render(); }
+      else if (t.dataset.o != null) { if (S.items.length) summary(); }
+      else if (t.dataset.a === 'selall') { for (const it of visible().slice(0, S.show)) it.sel = t.checked && selectable(it); render(); }
       else if (t.dataset.c != null) {
         const it = S.items[+t.dataset.c];
         setCodes(it, t.value.split(/[;,\s]+/));
