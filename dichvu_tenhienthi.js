@@ -25,7 +25,7 @@
   const base = (s) => key(s).replace(/\.+$/, '').trim();
   const nameFor = (r, d) => String(r.TEN_DV || '').trim() + '.'.repeat(d);
 
-  const S = { loai: [], rows: [], sel: new Set(), running: false, stop: false, armed: 0, block: false, filter: '', ht: new Map() };
+  const S = { loai: [], rows: [], sel: new Set(), running: false, stop: false, armed: 0, block: false, filter: '', ht: new Map(), imp: null, impName: '' };
 
   function htAdd(r) {
     const k = key(r.TEN_HIEN_THI);
@@ -249,7 +249,7 @@
     if (S.running) return;
     const picked = [...box.querySelectorAll('[data-loai]:checked')].map((c) => c.getAttribute('data-loai'));
     const incOff = box.querySelector('[data-off]').checked;
-    if (!picked.length) return log('Chọn ít nhất 1 loại dịch vụ.', 'warn');
+    if (!picked.length && !S.imp) return log('Chọn ít nhất 1 loại dịch vụ.', 'warn');
     S.running = true;
     try {
       S.rows = []; S.sel.clear(); S.ht.clear();
@@ -261,6 +261,7 @@
         try { byLoai.set(l, await loadLoai(l)); } catch (e) { log('Không đọc được loại ' + l + ': ' + e.message, 'warn'); }
       }
       for (const m of byLoai.values()) for (const r of m.values()) htAdd(r);
+      if (S.imp) { scanImported(byLoai, incOff); render(); S.running = false; return; }
       for (const l of picked) {
         const m = byLoai.get(l) || new Map();
         let n = 0, nc = 0;
@@ -279,6 +280,73 @@
       render();
     } catch (e) { log('Lỗi đọc danh sách: ' + e.message, 'err'); }
     S.running = false;
+  }
+
+  // ---------------------------------------------------------------- nhập danh sách từ Excel
+  // File cần cột MA_DV; có cột TEN_MUON_SUA thì đối chiếu với Tên DV trên HIS (khác thì không chọn).
+  function scanImported(byLoai, incOff) {
+    const his = new Map();
+    for (const m of byLoai.values()) for (const [k, r] of m) if (!his.has(k)) his.set(k, r);
+    let notFound = [], okCnt = 0, off = 0, diffName = 0, nc = 0;
+    for (const [ma, want] of S.imp) {
+      const r = his.get(ma);
+      if (!r) { notFound.push(ma); continue; }
+      if (!incOff && String(r.TRANGTHAI) !== '1') { off++; continue; }
+      if (base(r.TEN_DV) === base(r.TEN_HIEN_THI)) { okCnt++; continue; }
+      const d = planDots(r, 0);
+      r.__plan = d;
+      S.rows.push(r);
+      if (want && base(want) !== base(r.TEN_DV)) {
+        diffName++;
+        r.__kq = 'Tên trong file khác Tên DV trên HIS: ' + want;
+        continue;
+      }
+      r.__kq = d < 0 ? confText(conflicts(r)) + ` (kể cả thêm ${MAX_DOT} dấu chấm)` : planText(d);
+      if (d > 0) nc++;
+      if (d >= 0) S.sel.add(String(r.MA_DV));
+    }
+    log(`File ${S.impName}: ${S.imp.size} mã. Đã đúng: ${okCnt}. Cần sửa: ${S.rows.length} (${nc} sẽ thêm dấu chấm).` +
+      (diffName ? ` Tên trong file khác Tên DV: ${diffName} (không chọn).` : '') +
+      (off ? ` Đang ngừng (bỏ qua): ${off}.` : '') +
+      (notFound.length ? ` Không thấy trên HIS: ${notFound.slice(0, 20).join(', ')}${notFound.length > 20 ? '...' : ''}.` : ''),
+      notFound.length || diffName ? 'warn' : 'ok');
+  }
+
+  function readSheet(buf) {
+    const u = new Uint8Array(buf);
+    // Dòng trống trong .xls là "lỗ" của mảng -> Array.from để thành []
+    if (u[0] === 0xd0 && u[1] === 0xcf) return Array.from(globalThis.bhytReadXls(buf), (r) => r || []);
+    if (u[0] === 0x50 && u[1] === 0x4b && window.XLSX) {
+      const wb = window.XLSX.read(u, { type: 'array' });
+      return window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
+    }
+    // CSV / văn bản
+    return new TextDecoder('utf-8').decode(u).split(/\r?\n/).map((l) => l.split(/[,;\t]/));
+  }
+
+  async function importFile(file) {
+    if (S.running) return;
+    try {
+      const rows = readSheet(await file.arrayBuffer());
+      const cell = (v) => (v == null ? '' : typeof v === 'number' ? String(Math.round(v)) : String(v).trim());
+      const hi = rows.findIndex((r) => r.some((c) => /^MA_?DV$/i.test(cell(c))));
+      if (hi < 0) throw new Error('không thấy cột MA_DV');
+      const H = rows[hi].map((c) => cell(c).toUpperCase());
+      const cMa = H.findIndex((h) => /^MA_?DV$/.test(h));
+      const cTen = H.findIndex((h) => /^TEN_MUON_SUA$|^TEN_MOI$|^TEN_HIEN_THI_MOI$/.test(h));
+      const imp = new Map();
+      for (const r of rows.slice(hi + 1)) {
+        const ma = cell(r[cMa]);
+        if (!/^\d+$/.test(ma)) continue;
+        imp.set(ma, cTen >= 0 ? cell(r[cTen]) : '');
+      }
+      if (!imp.size) throw new Error('file không có mã dịch vụ nào');
+      S.imp = imp; S.impName = file.name;
+      box.querySelector('[data-impinfo]').textContent = `Đang dùng: ${file.name} (${imp.size} mã)`;
+      box.querySelector('[data-impclr]').style.display = '';
+      log(`Đã nhập ${imp.size} mã từ ${file.name}` + (cTen >= 0 ? ' (có cột tên muốn sửa)' : '') + '. Đang quét...');
+      await scan();
+    } catch (e) { log('Không đọc được file: ' + e.message, 'err'); }
   }
 
   function markRow(r, kq) {
@@ -377,6 +445,11 @@
       S.loai.map((l) => `<label><input type="checkbox" data-loai="${esc(l.MA_LOAI_DICH_VU)}" ${def.has(l.MA_LOAI_DICH_VU) ? 'checked' : ''}> ${esc(l.TEN_LOAI_DICH_VU)}</label>`).join('') +
       '<label style="margin-left:8px"><input type="checkbox" data-off> Gồm DV ngừng hoạt động</label>' +
       '<button data-scan>Quét</button></div>' +
+      '<div style="padding:0 10px 6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      '<button data-imp title="File .xls/.xlsx/.csv có cột MA_DV (tùy chọn TEN_MUON_SUA): chỉ xử lý các mã trong file, bỏ qua ô chọn loại">📥 Nhập Excel</button>' +
+      '<input type="file" data-impfile accept=".xls,.xlsx,.csv" style="display:none">' +
+      '<span data-impinfo style="color:#555">Chưa nhập file - quét theo loại đã chọn</span>' +
+      '<button data-impclr style="display:none">✕ Bỏ file</button></div>' +
       '<div style="padding:0 10px 6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><input data-f placeholder="Lọc theo mã / tên" style="flex:1;min-width:160px">' +
       '<span data-info style="color:#555"></span><button data-one>Chạy thử 1</button><button data-all-run>Chạy tất cả đã chọn</button><button data-stop>Dừng</button></div>' +
       '<div data-list style="overflow:auto;max-height:42vh;border-top:1px solid #ddd;border-bottom:1px solid #ddd"></div>' +
@@ -386,6 +459,17 @@
     btn.onclick = () => { box.style.display = box.style.display === 'none' ? 'flex' : 'none'; };
     box.querySelector('[data-x]').onclick = () => { box.style.display = 'none'; };
     box.querySelector('[data-scan]').onclick = scan;
+    const fi = box.querySelector('[data-impfile]');
+    box.querySelector('[data-imp]').onclick = () => fi.click();
+    fi.onchange = () => { const f = fi.files && fi.files[0]; fi.value = ''; if (f) importFile(f); };
+    box.querySelector('[data-impclr]').onclick = () => {
+      if (S.running) return;
+      S.imp = null; S.impName = '';
+      box.querySelector('[data-impinfo]').textContent = 'Chưa nhập file - quét theo loại đã chọn';
+      box.querySelector('[data-impclr]').style.display = 'none';
+      S.rows = []; S.sel.clear(); render();
+      log('Đã bỏ danh sách từ file.');
+    };
     box.querySelector('[data-one]').onclick = () => run(true);
     box.querySelector('[data-all-run]').onclick = () => run(false);
     box.querySelector('[data-stop]').onclick = () => { S.stop = true; };
