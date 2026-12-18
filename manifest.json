@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tiện ích thông minh - TTYTKV Quế Sơn",
-  "version": "2.4.114",
-  "version_name": "2.4.114",
+  "version": "2.4.115",
+  "version_name": "2.4.115",
   "description": "Tiện ích kiểm tra thẻ BHYT từ Cổng BHXH Việt Nam và tự động điền thông tin tiếp nhận bệnh nhân trên VNPT HIS.",
   "action": {
     "default_popup": "popup.html",
@@ -262,6 +262,15 @@
     },
     {
       "matches": [
+        "*://*.vnpthis.vn/web_his/map-dich-vu-theo-icd9*"
+      ],
+      "js": [
+        "icd9_map.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
         "*://*.vnpthis.vn/web_his/vienphikhongbaohiem*",
         "*://*.vnpthis.vn/web_his/vienphicobaohiem*",
         "*://*.vnpthis.vn/web_his/thutienvienphinoitru*"
@@ -408,6 +417,14 @@
       ],
       "matches": [
         "<all_urls>"
+      ]
+    },
+    {
+      "resources": [
+        "icd9_catalog.json.gz"
+      ],
+      "matches": [
+        "*://*.vnpthis.vn/*"
       ]
     }
   ]
