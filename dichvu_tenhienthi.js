@@ -16,10 +16,14 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const truthy = (v) => v === true || /^(1|true|yes)$/i.test(String(v == null ? '' : v).trim());
   // Các trường chỉ phản ánh cách đọc danh sách, không phải dữ liệu lưu
-  const IGNORE = new Set(['TEN_HIEN_THI', '__t', '__loai', '__kq', '__conf']);
-  // HIS (suadichvu) trả "0" khi Tên hiển thị mới đã là tên hiển thị của dịch vụ khác (mọi loại, kể cả DV ngừng),
-  // nên phải dò trùng trước: ca trùng không gửi, ghi rõ trùng với mã nào.
+  const IGNORE = new Set(['TEN_HIEN_THI', '__t', '__loai', '__kq', '__conf', '__plan', '__target']);
+  // HIS (suadichvu) trả "0" khi Tên hiển thị mới đã là tên hiển thị của dịch vụ khác (mọi loại, kể cả DV ngừng).
+  // Khi trùng: lưu Tên DV + "." (vẫn trùng thì "..", ... tối đa MAX_DOT) - cách người dùng chọn để phân biệt.
   const key = (s) => norm(s).toLowerCase();
+  const MAX_DOT = 5;
+  // Tên hiển thị = Tên DV, hoặc Tên DV + dấu chấm ở cuối, đều coi là đã khớp
+  const base = (s) => key(s).replace(/\.+$/, '').trim();
+  const nameFor = (r, d) => String(r.TEN_DV || '').trim() + '.'.repeat(d);
 
   const S = { loai: [], rows: [], sel: new Set(), running: false, stop: false, armed: 0, block: false, filter: '', ht: new Map() };
 
@@ -34,10 +38,16 @@
     if (k && S.ht.has(k)) S.ht.get(k).delete(String(r.MA_DV));
   }
   // Các dịch vụ khác đang dùng tên đích làm tên hiển thị
-  function conflicts(r) {
-    const m = S.ht.get(key(r.TEN_DV));
+  function conflicts(r, name) {
+    const m = S.ht.get(key(name == null ? r.TEN_DV : name));
     return m ? [...m.values()].filter((x) => String(x.MA_DV) !== String(r.MA_DV)) : [];
   }
+  // Số dấu chấm nhỏ nhất (từ `from`) để tên không trùng; -1 nếu hết cách
+  function planDots(r, from) {
+    for (let d = from || 0; d <= MAX_DOT; d++) if (!conflicts(r, nameFor(r, d)).length) return d;
+    return -1;
+  }
+  const planText = (d) => (d > 0 ? `Sẽ lưu thêm ${d} dấu chấm (tên gốc trùng)` : '');
   const confText = (c) => 'Trùng tên hiển thị: ' + c.map((x) => x.MA_DV + ' (' + x.__loai + (String(x.TRANGTHAI) !== '1' ? ', ngừng' : '') + ')').join(', ');
 
   async function getJson(url) {
@@ -165,10 +175,9 @@
     return t;
   }
 
-  async function saveOne(r) {
+  async function saveOne(r, ten) {
     fillForm(r);
-    const ten = String(r.TEN_DV || '').trim();
-    if (!ten) throw new Error('Tên dịch vụ trống');
+    if (!String(r.TEN_DV || '').trim()) throw new Error('Tên dịch vụ trống');
     setSel('ten_hthi', ten);
     lastSave = null;
     const t0 = now();
@@ -181,7 +190,11 @@
     if (!lastSave) throw new Error('Không thấy phản hồi lưu sau 20 giây');
     await sleep(200);
     closePopup();
-    if (lastSave.text !== '1') throw new Error('HIS từ chối (trả "' + lastSave.text.slice(0, 60) + '") - thường do tên hiển thị trùng dịch vụ khác');
+    if (lastSave.text !== '1') {
+      const e = new Error('HIS từ chối tên "' + ten + '" (trả "' + lastSave.text.slice(0, 60) + '")');
+      e.rejected = true;
+      throw e;
+    }
     htDel(r);
     htAdd({ MA_DV: r.MA_DV, TEN_HIEN_THI: ten, __loai: r.__loai, TRANGTHAI: r.TRANGTHAI });
   }
@@ -253,14 +266,15 @@
         let n = 0, nc = 0;
         for (const r of m.values()) {
           if (!incOff && String(r.TRANGTHAI) !== '1') continue;
-          if (norm(r.TEN_DV) === norm(r.TEN_HIEN_THI) || !norm(r.TEN_DV)) continue;
-          const c = conflicts(r);
-          r.__conf = c.length ? confText(c) : '';
-          r.__kq = r.__conf;
+          if (base(r.TEN_DV) === base(r.TEN_HIEN_THI) || !norm(r.TEN_DV)) continue;
+          const d = planDots(r, 0);
+          r.__plan = d;
+          r.__kq = d < 0 ? confText(conflicts(r)) + ` (kể cả thêm ${MAX_DOT} dấu chấm)` : planText(d);
           S.rows.push(r); n++;
-          if (c.length) nc++; else S.sel.add(String(r.MA_DV));
+          if (d > 0) nc++;
+          if (d >= 0) S.sel.add(String(r.MA_DV));
         }
-        log(`Loại ${l}: ${m.size} dịch vụ, ${n} lệch tên, trong đó ${nc} trùng tên hiển thị với dịch vụ khác (HIS không cho lưu, bỏ chọn sẵn).`, nc ? 'warn' : '');
+        log(`Loại ${l}: ${m.size} dịch vụ, ${n} lệch tên, trong đó ${nc} trùng tên với dịch vụ khác -> sẽ lưu Tên DV + dấu chấm.`, nc ? 'warn' : '');
       }
       render();
     } catch (e) { log('Lỗi đọc danh sách: ' + e.message, 'err'); }
@@ -289,18 +303,29 @@
     try {
       for (const r of list) {
         if (S.stop) { log('Đã dừng.', 'warn'); break; }
-        const c = conflicts(r);
-        if (c.length) {
-          skip++; markRow(r, confText(c));
-          log(`- Bỏ qua ${r.MA_DV} ${r.TEN_DV}: ${confText(c)}`, 'warn');
-          continue;
+        // Tên gốc trùng thì thêm dấu chấm; HIS vẫn từ chối (trùng tên mà danh sách không thấy) thì thêm tiếp
+        let d = planDots(r, 0), saved = false, err = null;
+        while (d >= 0) {
+          const ten = nameFor(r, d);
+          try {
+            await saveOne(r, ten);
+            r.__target = ten; saved = true;
+            break;
+          } catch (e) {
+            err = e;
+            if (!e.rejected) break;
+            htAdd({ MA_DV: '?' + d, TEN_HIEN_THI: ten, __loai: 'HIS báo trùng', TRANGTHAI: '1' });
+            d = planDots(r, d + 1);
+          }
         }
-        try {
-          await saveOne(r);
-          ok++; done.push(r); markRow(r, 'Đã lưu');
-          log(`✓ ${r.MA_DV} ${r.TEN_DV}`, 'ok');
-        } catch (e) {
-          fail++; markRow(r, 'Lỗi'); log(`✗ ${r.MA_DV} ${r.TEN_DV}: ${e.message}`, 'err');
+        if (saved) {
+          ok++; done.push(r); markRow(r, d > 0 ? `Đã lưu (+${d} dấu chấm)` : 'Đã lưu');
+          log(`✓ ${r.MA_DV} ${r.__target}`, 'ok');
+        } else if (!err) {
+          skip++; markRow(r, confText(conflicts(r)));
+          log(`- Bỏ qua ${r.MA_DV} ${r.TEN_DV}: trùng cả khi thêm ${MAX_DOT} dấu chấm`, 'warn');
+        } else {
+          fail++; markRow(r, 'Lỗi'); log(`✗ ${r.MA_DV} ${r.TEN_DV}: ${err.message}`, 'err');
         }
         await sleep(250);
       }
@@ -315,7 +340,7 @@
           const b = after.get(String(r.MA_DV));
           if (!b) { markRow(r, 'Không thấy'); log(`? ${r.MA_DV}: không thấy trong danh sách sau khi lưu`, 'warn'); continue; }
           const d = diffRow(r, b);
-          const nameOk = norm(b.TEN_HIEN_THI) === norm(r.TEN_DV);
+          const nameOk = norm(b.TEN_HIEN_THI) === norm(r.__target);
           if (d.his.length) log(`  ${r.MA_DV} HIS tự đặt khi lưu: ${d.his.join('; ')}`);
           if (nameOk && !d.bad.length) { good++; markRow(r, 'OK'); continue; }
           markRow(r, nameOk ? 'OK tên, đổi trường khác' : 'Tên chưa đúng');
@@ -328,7 +353,7 @@
       S.block = false; S.running = false;
       keep.forEach(([id, v]) => setChk(id, v));
       ['chuyen_khoa', 'chitiet_chuyenkhoa'].forEach((id) => setSel(id, '0'));
-      log(`Xong: lưu ${ok}, lỗi ${fail}, bỏ qua do trùng tên ${skip}.`);
+      log(`Xong: lưu ${ok}, lỗi ${fail}, bỏ qua ${skip}.`);
       try { const jq = $(); if (typeof window.load_ds_dichvu === 'function') window.load_ds_dichvu(); else jq('#list_dichvu').jqGrid('setGridParam', { datatype: 'json' }).trigger('reloadGrid'); } catch (_) { /* bỏ qua */ }
     }
   }
