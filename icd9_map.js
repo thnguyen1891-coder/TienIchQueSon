@@ -73,6 +73,8 @@
   async function loadHisIcd() {
     const j = await getJson('get-danh-sach-icd-9?' + qs({ pagenum: 0, pagesize: 10000 }));
     const list = Array.isArray(j) ? j : j.data || j.DATA || [];
+    if (!list.length) throw new Error('Không đọc được danh mục ICD9 của HIS (phiên đăng nhập hết hạn?)');
+    if (j.totalRecords && list.length < j.totalRecords) throw new Error('Danh mục ICD9 HIS chỉ trả ' + list.length + '/' + j.totalRecords + ' mã, dừng để tránh báo sai "mã không có".');
     const byNorm = new Map();
     for (const r of list) {
       const k = normCode(r.MA_ICD);
@@ -474,6 +476,11 @@
           if (ex.codes.length > 1) it.how += ' [DM BYT có ' + ex.codes.length + ' mã khác nhau cho tên này - chọn 1]';
           it.cands = ex.codes.map((c) => ({ code: c, score: 1, ten: (CATALOG.icds.find((x) => x.code === c) || {}).name }));
           if (it.status === ST.MULTI) setCodes(it, []);
+          // Khớp theo mã nhưng tên HIS lệch hẳn tên BYT -> có thể đơn vị khai sai mã tương đương: cảnh báo, không tự chọn
+          if (it.status === ST.CODE && ex.src) {
+            const sim = Math.max(...it.names.map((n) => dice(keyAscii(n.v), keyAscii(ex.src))));
+            if (sim < 0.35) { it.warn = true; it.how = '⚠ Tên lệch DM BYT (' + Math.round(sim * 100) + '%), kiểm tra mã tương đương | ' + it.how; }
+          }
         }
         items.push(it);
       }
@@ -537,7 +544,8 @@
       it.status = !prop || it.bad.length ? ST.MAPPED : cur === prop ? ST.MAPPED_OK : ST.MAPPED_DIFF;
     }
     for (const it of items) {
-      it.sel = !it.daMap && !it.bad.length && it.icd.length > 0 && (it.status === ST.CODE || it.status === ST.EXACT || it.status === ST.RULE);
+      // Luật XN và DV tên lệch không tự chọn: người dùng duyệt rồi "Chọn cả nhóm đang lọc"
+      it.sel = !it.daMap && !it.warn && !it.bad.length && it.icd.length > 0 && (it.status === ST.CODE || it.status === ST.EXACT);
       if (onlyUnmapped && it.daMap) it.sel = false;
     }
     return items;
@@ -547,11 +555,15 @@
     const j = await getJson('get-danh-sach-map-dv-icd?' + qs({ maDV: it.maDV, loaiDV: it.loai }));
     const data = (j && (j.DATA || j.data)) || (Array.isArray(j) ? j : []);
     const codes = [];
+    const isCode = (v) => /^\d{1,2}(\.\d{1,2})?$/.test(v);
     for (const d of data) {
-      const k = Object.keys(d).find((x) => /^MA_ICD/i.test(x)) || Object.keys(d).find((x) => /ICD/i.test(x) && /^\d+\.\d+$/.test(String(d[x])));
-      if (k && d[k] != null) codes.push(String(d[k]).trim());
+      if (d == null) continue;
+      if (typeof d !== 'object') { String(d).split(';').map((x) => x.trim()).filter(isCode).forEach((x) => codes.push(x)); continue; }
+      const keys = Object.keys(d);
+      const k = keys.find((x) => /^MA_?ICD/i.test(x)) || keys.find((x) => /ICD/i.test(x) && String(d[x]).split(';').every((v) => isCode(v.trim())));
+      if (k && d[k] != null) String(d[k]).split(';').map((x) => x.trim()).filter(Boolean).forEach((x) => codes.push(x));
     }
-    return codes;
+    return [...new Set(codes)];
   }
 
   async function saveOne(it) {
@@ -569,6 +581,7 @@
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch (e) { /* */ }
+    if (r.ok && !j) throw new Error('Phản hồi lưu không phải JSON (phiên đăng nhập hết hạn?)');
     if (!r.ok || !j || j.STATUS !== 'SUCCESS') throw new Error((j && j.MESSAGE) || 'Lưu lỗi HTTP ' + r.status);
     const after = await readMapped(it);
     const want = v.ok.map((x) => normCode(x.MA_ICD)).sort().join(';');
@@ -746,7 +759,7 @@
           S.items = await scan(loai, $('[data-o=unmapped]').checked, log, progress);
           const c = (s) => S.items.filter((x) => x.status === s).length;
           log(`Xong: ${S.items.length} DV | khớp mã tương đương ${c(ST.CODE)}, khớp tên BYT ${c(ST.EXACT)}, luật XN ${c(ST.RULE)}, nhiều mã ${c(ST.MULTI)}, gợi ý ${c(ST.FUZZY)}, không tìm thấy ${c(ST.NONE)}, đã map ${S.items.filter((x) => x.daMap).length}. Tự chọn sẵn: ${S.items.filter((x) => x.sel).length}.`, 'ok');
-          log('Kiểm tra các nhóm "Gợi ý", "Nhiều mã", "Luật XN" trước khi lưu. Bấm "Lưu thử 1 dòng" trước.', 'warn');
+          log('Tự chọn sẵn chỉ gồm DV khớp mã tương đương / đúng tên BYT. Nhóm "Luật XN", "Gợi ý", "Nhiều mã" và dòng ⚠ phải duyệt rồi tự chọn. Bấm "Lưu thử 1 dòng" trước.', 'warn');
         } catch (err) { log('Lỗi quét: ' + err.message, 'err'); }
         S.running = false; progress(''); btns(false); render();
       } else if (a === 'one' || a === 'all') {
@@ -765,7 +778,7 @@
         if (a === 'one') queue = queue.slice(0, 1);
         if (!queue.length) { log('Không có dòng nào được chọn.', 'warn'); return; }
         S.running = true; S.stop = false; btns(true);
-        let ok = 0, fail = 0;
+        let ok = 0, fail = 0, failRun = 0;
         for (let k = 0; k < queue.length; k++) {
           if (S.stop) { log('Đã dừng.', 'warn'); break; }
           const it = queue[k];
@@ -775,12 +788,17 @@
             it.result = '✓ Đã lưu, đọc lại: ' + got.join(';');
             it.sel = false;
             ok++;
+            failRun = 0;
             if (a === 'one') log(`✓ [${it.loaiName} ${it.maDV}] ${it.ten} → ${got.join(';')}. Mở lại DV trên lưới HIS để xem, rồi bấm "Lưu tất cả".`, 'ok');
           } catch (err) {
             it.result = '✗ ' + err.message;
             fail++;
             log(`✗ [${it.maDV}] ${it.ten}: ${err.message}`, 'err');
-            if (/HTTP 40[13]|đăng nhập|login/i.test(err.message)) { log('Phiên đăng nhập HIS có vấn đề, dừng.', 'err'); break; }
+            if (/HTTP 40[13]|đăng nhập|login|JSON/i.test(err.message) || ++failRun >= 5) {
+              log('Dừng: ' + (failRun >= 5 ? '5 dòng lỗi liên tiếp' : 'phiên đăng nhập HIS có vấn đề') + '. Kiểm tra rồi bấm Lưu lại (dòng đã ✓ sẽ bỏ qua).', 'err');
+              rerenderRow(S.items.indexOf(it));
+              break;
+            }
           }
           rerenderRow(S.items.indexOf(it));
           await sleep(120);
