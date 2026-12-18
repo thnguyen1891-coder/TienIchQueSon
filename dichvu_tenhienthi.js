@@ -186,16 +186,21 @@
     htAdd({ MA_DV: r.MA_DV, TEN_HIEN_THI: ten, __loai: r.__loai, TRANGTHAI: r.TRANGTHAI });
   }
 
+  // Lưu bằng nút Cập nhật thì HIS luôn tự đặt lại các trường ngày áp dụng và đổi ô trống thành " "
+  // (MA_TT15, TEN_TT15, MA_DV_CV7603) - giống khi sửa tay, không phải lỗi của script.
+  const HIS_SIDE = /^(NGAY_?AP_?DUNG|NGAYAPDUNG)/;
   function diffRow(a, b) {
-    const out = [];
+    const bad = [], his = [];
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (const k of keys) {
       if (IGNORE.has(k)) continue;
       const x = a[k] == null ? '' : String(a[k]);
       const y = b[k] == null ? '' : String(b[k]);
-      if (x !== y) out.push(k + ': "' + x + '" → "' + y + '"');
+      if (x === y) continue;
+      const s = k + ': "' + x + '" → "' + y + '"';
+      if (HIS_SIDE.test(k) || x.trim() === y.trim()) his.push(s); else bad.push(s);
     }
-    return out;
+    return { bad, his };
   }
 
   // ---------------------------------------------------------------- giao diện
@@ -311,10 +316,11 @@
           if (!b) { markRow(r, 'Không thấy'); log(`? ${r.MA_DV}: không thấy trong danh sách sau khi lưu`, 'warn'); continue; }
           const d = diffRow(r, b);
           const nameOk = norm(b.TEN_HIEN_THI) === norm(r.TEN_DV);
-          if (nameOk && !d.length) { good++; markRow(r, 'OK'); continue; }
+          if (d.his.length) log(`  ${r.MA_DV} HIS tự đặt khi lưu: ${d.his.join('; ')}`);
+          if (nameOk && !d.bad.length) { good++; markRow(r, 'OK'); continue; }
           markRow(r, nameOk ? 'OK tên, đổi trường khác' : 'Tên chưa đúng');
           if (!nameOk) log(`! ${r.MA_DV}: tên hiển thị sau lưu = "${b.TEN_HIEN_THI}"`, 'err');
-          if (d.length) log(`! ${r.MA_DV} các trường khác bị đổi: ${d.join('; ')}`, 'err');
+          if (d.bad.length) log(`! ${r.MA_DV} các trường khác bị đổi: ${d.bad.join('; ')}`, 'err');
         }
         log(`Kiểm tra: ${good}/${done.length} đúng hoàn toàn.`, good === done.length ? 'ok' : 'warn');
       }
