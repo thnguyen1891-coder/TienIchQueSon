@@ -622,7 +622,7 @@
 
   // ---------------------------------------------------------------- giao diện
   const CSS = `
-  #imap-btn{position:fixed;right:14px;bottom:14px;z-index:99998;background:#0b6e4f;color:#fff;border:0;border-radius:20px;padding:8px 14px;font:600 13px Arial;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer}
+  #imap-btn{position:fixed;left:14px;bottom:14px;z-index:99998;background:#0b6e4f;color:#fff;border:0;border-radius:20px;padding:8px 14px;font:600 13px Arial;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:pointer}
   #imap{position:fixed;inset:30px 20px 20px 20px;z-index:99999;background:#fff;border:1px solid #0b6e4f;border-radius:8px;box-shadow:0 6px 30px rgba(0,0,0,.35);display:none;flex-direction:column;font:13px Arial;color:#222}
   #imap .h{background:#0b6e4f;color:#fff;padding:8px 12px;display:flex;align-items:center;gap:10px;border-radius:7px 7px 0 0}
   #imap .h b{font-size:14px;flex:1}
