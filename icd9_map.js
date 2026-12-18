@@ -944,6 +944,31 @@
     log('Sẵn sàng. Bấm "1. Quét & đối chiếu" (chỉ đọc, chưa ghi gì lên HIS).');
   }
 
+  // Cột "Mã tương đương" trên bảng Danh mục dịch vụ của HIS: icd9_grid_main.js (MAIN) xin dữ liệu theo loại DV,
+  // ở đây đọc danh mục (chỉ đọc) rồi gửi lại { MA_DV: 'xx.xxxx.xxxx;...' }.
+  const tdCache = {};
+  function tdMap(loai) {
+    if (!tdCache[loai]) {
+      tdCache[loai] = loadDetails(loai, getDvtt(), () => {}).then((det) => {
+        const out = {};
+        for (const [k, d] of det) {
+          const tds = [...new Set(([d.MA_DICHVU_KYTHUAT_DMDC, d.MALIENTHONG_DMDC].join(' ').match(/\d{2}\.\d{4}\.\d{4}/g) || []))];
+          if (tds.length) out[k] = tds.join(';');
+        }
+        return out;
+      }).catch((e) => { delete tdCache[loai]; throw e; });
+    }
+    return tdCache[loai];
+  }
+  window.addEventListener('message', (ev) => {
+    const m = ev.data;
+    if (ev.source !== window || !m || m.__imapTd !== 'need' || !XLS_LOAI[m.loai]) return;
+    tdMap(m.loai).then(
+      (map) => window.postMessage({ __imapTd: 'data', loai: m.loai, map }, '*'),
+      (e) => window.postMessage({ __imapTd: 'data', loai: m.loai, error: String(e && e.message || e) }, '*')
+    );
+  });
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
