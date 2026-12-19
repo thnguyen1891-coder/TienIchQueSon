@@ -1095,8 +1095,7 @@
     }
 
     // 4. Tìm từ hàng được highlight trong bảng HTML
-    const activeRow = document.querySelector('tr.ui-state-highlight, tr[aria-selected="true"], tr.selected');
-    if (activeRow) {
+    for (const activeRow of document.querySelectorAll('tr.ui-state-highlight, tr[aria-selected="true"], tr.selected')) {
       let found = '';
       activeRow.querySelectorAll('td').forEach((td) => {
         const desc = (td.getAttribute('aria-describedby') || '').toLowerCase();
@@ -9245,10 +9244,18 @@
     return null;
   }
 
+  // Ô nằm trong hộp thoại đang ĐÓNG: giá trị mặc định hoặc của bệnh nhân trước -> không được dùng để đối chiếu.
+  // VD: #cbgioitinh ẩn trên khambenhnoitru / khambenhBANT luôn để sẵn "Nam"
+  function isInClosedModal(el) {
+    const m = el?.closest?.('.window, .ui-dialog, .modal, #suattModal');
+    return Boolean(m && m.getClientRects().length === 0);
+  }
+
   function extractGenderFromScope(scope = document) {
     if (!scope) scope = document;
+    const pick = (sel) => Array.from(scope.querySelectorAll(sel)).find(el => !isInClosedModal(el)) || null;
     // 1. Kiểm tra select hoặc combobox cbgioitinh
-    const cb = scope.querySelector('#cbgioitinh, select[name="cbgioitinh"], #suatt_cbgioitinh, select[name="suatt_cbgioitinh"], select#sua_cbgioitinh, select[name="gioitinh"]');
+    const cb = pick('#cbgioitinh, select[name="cbgioitinh"], #suatt_cbgioitinh, select[name="suatt_cbgioitinh"], select#sua_cbgioitinh, select[name="gioitinh"]');
     if (cb) {
       const selText = (cb.selectedOptions?.[0]?.text || '').toLowerCase().trim();
       const val = String(cb.value || '').toLowerCase().trim();
@@ -9256,7 +9263,7 @@
       if (selText === 'nữ' || selText.startsWith('nữ') || selText === 'nu' || val === '0' || val === '2' || val === 'false') return 'Nữ';
     }
     // 2. Kiểm tra input ẩn hoặc text gioitinh / suatt_gioitinh
-    const gInp = scope.querySelector('#suatt_gioitinh, #gioitinh, #sua_gioitinh, input[name="suatt_gioitinh"], input[name="gioitinh"], input[name="gioi_tinh"]');
+    const gInp = pick('#suatt_gioitinh, #gioitinh, #sua_gioitinh, input[name="suatt_gioitinh"], input[name="gioitinh"], input[name="gioi_tinh"]');
     if (gInp && gInp.value != null && gInp.value !== '') {
       const v = String(gInp.value).toLowerCase().trim();
       if (v === '1' || v === 'true' || v === 'nam') return 'Nam';
@@ -9266,7 +9273,7 @@
     const labels = scope.querySelectorAll('label, th, td, span, b');
     for (const lb of labels) {
       const txt = (lb.textContent || '').trim().replace(/[:*\s]+/g, ' ').toLowerCase();
-      if (txt === 'giới tính' || txt === 'gt') {
+      if ((txt === 'giới tính' || txt === 'gt') && !isInClosedModal(lb)) {
         const nextEl = lb.nextElementSibling;
         const target = nextEl?.querySelector('select, input') || nextEl || lb.parentElement?.querySelector('select');
         if (target) {
@@ -9288,7 +9295,7 @@
       }
     }
     // 4. Kiểm tra radio button
-    const radioChecked = scope.querySelector('input[type="radio"][name*="gioitinh"]:checked, input[type="radio"][name*="gioi_tinh"]:checked, input[type="radio"][id*="gioitinh"]:checked');
+    const radioChecked = pick('input[type="radio"][name*="gioitinh"]:checked, input[type="radio"][name*="gioi_tinh"]:checked, input[type="radio"][id*="gioitinh"]:checked');
     if (radioChecked) {
       const v = String(radioChecked.value || radioChecked.id || '').toLowerCase().trim();
       if (v === '1' || v === 'nam') return 'Nam';
@@ -9312,20 +9319,25 @@
 
     // 2. Kiểm tra hồ sơ HIS đã nạp (CHỈ dùng khi đang ở trang tiếp nhận bệnh nhân)
     if (isTiepNhanPage()) {
-      if (currentHisPatient?.GIOI_TINH != null || currentHisPatient?.GIOITINH != null) {
-        const v = String(currentHisPatient.GIOI_TINH || currentHisPatient.GIOITINH).toLowerCase().trim();
-        if (v === '1' || v === 'true' || v === 'nam') return 'Nam';
-        if (v === '0' || v === '2' || v === 'false' || v === 'nữ' || v === 'nu') return 'Nữ';
-      }
+      return pickHisGender(currentHisPatient);
     }
     return '';
   }
 
   function getCongGender(raw) {
     if (raw == null) return '';
-    const s = String(raw).toLowerCase().trim();
-    if (s.includes('nam') || s === '1' || raw === 1 || raw === true) return 'Nam';
-    if (s.includes('nữ') || s.includes('nu') || s === '2' || s === '0' || raw === 2 || raw === 0 || raw === false) return 'Nữ';
+    const s = String(raw).normalize('NFC').toLowerCase().trim();
+    if (s.includes('nam') || s === '1' || s === 'true') return 'Nam';
+    if (s.includes('nữ') || s.includes('nu') || s === '2' || s === '0' || s === 'false') return 'Nữ';
+    return '';
+  }
+
+  // Giới tính từ dữ liệu HIS: Nữ có thể là 0 / false nên KHÔNG dùng toán tử || để chọn trường
+  function pickHisGender(o) {
+    for (const k of ['gioitinh', 'gioi_tinh', 'GIOI_TINH', 'GIOITINH', 'gioiTinh']) {
+      const g = getCongGender(o?.[k]);
+      if (g) return g;
+    }
     return '';
   }
 
@@ -9361,6 +9373,7 @@
 
     // Cách 1: Quét theo các ID/Name chuẩn của VNPT HIS (cả form khám bệnh, nội trú, ngoại trú, modal)
     const idSelectors = [
+      '#noidangkybandau', // form khám bệnh cấp cứu / ngoại trú / nội trú
       '#noidangky_hienthi', '#suatt_noidangky_hienthi', '#sua_noidangky_hienthi', '#noidangky_hienthi_hc',
       '#noidangky', '#suatt_noidangky', '#sua_noidangky', '#noidangky_hc', '#noidangkykcb',
       '#noidk', '#txt_noidk', '#txt_noidangky', '#madangky', '#suatt_madangky', '#sua_madangky',
@@ -9372,7 +9385,7 @@
     ];
 
     for (const sel of idSelectors) {
-      const el = root.querySelector ? root.querySelector(sel) : null;
+      const el = root.querySelectorAll ? Array.from(root.querySelectorAll(sel)).find(x => !isInClosedModal(x)) : null;
       if (el) {
         const v = (typeof getInputValueThoroughly === 'function' ? getInputValueThoroughly(el) : (el.value || el.textContent || '')).trim();
         if (v && !v.includes('%') && !/^\d{1,3}\s*%?$/.test(v)) {
@@ -9400,7 +9413,8 @@
          rawTxt.includes('nơi đk') || rawTxt.includes('noi dk') ||
          rawTxt.includes('kcb ban đầu') || rawTxt.includes('kcbbđ') || rawTxt.includes('kcb bd') ||
          rawTxt.includes('đăng ký ban đầu') || rawTxt.includes('dang ky ban dau')) &&
-        !rawTxt.includes('miễn giảm') && !rawTxt.includes('tỷ lệ') && !rawTxt.includes('mức hưởng')
+        !rawTxt.includes('miễn giảm') && !rawTxt.includes('tỷ lệ') && !rawTxt.includes('mức hưởng') &&
+        !isInClosedModal(el)
       ) {
         const row = el.closest('tr, .form-group, .row') || el.parentElement;
         if (row) {
@@ -9450,9 +9464,8 @@
     if (openModal) {
       hisGender = extractGenderFromScope(openModal);
     }
-    if (!hisGender && (p.gioitinh != null || p.gioi_tinh != null || p.GIOI_TINH != null || p.GIOITINH != null)) {
-      hisGender = getCongGender(p.gioitinh || p.gioi_tinh || p.GIOI_TINH || p.GIOITINH) ||
-        (String(p.gioitinh || '').toLowerCase().startsWith('nam') ? 'Nam' : (String(p.gioitinh || '').toLowerCase().startsWith('nữ') ? 'Nữ' : ''));
+    if (!hisGender) {
+      hisGender = pickHisGender(p);
     }
     if (!hisGender) {
       hisGender = extractGenderFromScope(document);
@@ -9560,7 +9573,7 @@
       const vd = window.__lastBhytVerifiedData.data;
       const vdCard = cleanCardNumberGlobal(vd.maThe || '');
       const curCard = cleanCardNumberGlobal(p.sobhyt || p.soBHYT || '');
-      if (!curCard || !vdCard || vdCard === curCard || vdCard.slice(-10) === curCard.slice(-10)) {
+      if (curCard && vdCard && vdCard.slice(-10) === curCard.slice(-10)) {
         if (vd.ngaySinh && isValidDobCandidate(vd.ngaySinh, true)) {
           hisDob = formatBhxhDate(vd.ngaySinh);
         }
@@ -10776,7 +10789,7 @@
           const hasData = Boolean(cardData || (lichSuKcb && lichSuKcb.length > 0) || response.hasPatientData);
 
           // Cổng BHXH phản hồi lỗi thực tế và KHÔNG CÓ DỮ LIỆU bệnh nhân/thẻ từ Cổng
-          if (response.success === false && !hasData) {
+          if (!cardData || (response.success === false && !hasData)) {
             const errCode = String(response.maKetQua || response.rawResult?.maKetQua || '').trim();
             const rawNote = response.ghiChuCổng || response.message;
             const luanvvMsg = rawNote || LUANVV_ERROR_MESSAGES[errCode] || 'Cổng tiếp nhận dữ liệu BHXH từ chối yêu cầu.';
@@ -10836,7 +10849,7 @@
               sobhyt: maThe,
               socccd: soCccd
             });
-            const discrepancies = compareHisWithBhyt(hisSnapshot, cardData, response.ghiChuCổng);
+            const discrepancies = compareHisWithBhyt(hisSnapshot, cardData, response.ghiChuCổng, response.maKetQua);
 
             // Hiển thị thông báo + danh sách sai lệch
             renderHisResultBoxes(cardData, lichSuKcb, lichSuKiemTraThe, response.ghiChuCổng, discrepancies);
@@ -10856,7 +10869,7 @@
             extractPatientSdt(cleanSoCccd ? hisPatientCache.get(cleanSoCccd) : null) ||
             extractPatientSdt(lastSelectedGridPatient);
           const hisSnapshot = (isReception && !isFormLocked) ? captureHisFormSnapshot() : (!isReception ? captureHisFormSnapshot() : null);
-          const discrepancies = isReception ? [] : compareHisWithBhyt(hisSnapshot, cardData, response.ghiChuCổng);
+          const discrepancies = isReception ? [] : compareHisWithBhyt(hisSnapshot, cardData, response.ghiChuCổng, response.maKetQua);
 
           // Đồng bộ mã thẻ BHYT hợp lệ sang dataset để interceptor Main World đánh chặn
           if (cleanMaThe) {
@@ -18546,7 +18559,7 @@
       let formCard = cleanCardNumberGlobal(doc.getElementById('bhyt')?.value || doc.getElementById('sobhyt')?.value || '');
       let formHt = cleanText(doc.getElementById('hoten')?.value || doc.getElementById('lbl_hoten')?.textContent || doc.getElementById('hoten')?.textContent || '');
       let formNs = formatBhxhDate(cleanText(doc.getElementById('ngaysinh')?.value || doc.getElementById('namsinh')?.value || doc.getElementById('txt_ngaysinh')?.value || doc.getElementById('txt_namsinh')?.value || ''));
-      let formGt = cleanText(doc.getElementById('cbgioitinh')?.value || doc.getElementById('gioitinh')?.value || '');
+      let formGt = extractGenderFromScope(doc);
       const domHospNoiTru = extractHospitalFromScope(doc);
       let formNoidk = domHospNoiTru.full || domHospNoiTru.ma || cleanText(doc.getElementById('noidangky_hienthi')?.value || doc.getElementById('noidangky')?.value || doc.getElementById('noidk')?.value || doc.getElementById('txt_noidk')?.value || doc.getElementById('madangky')?.value || '');
       let formTn = formatBhxhDate(cleanText(doc.getElementById('the_tungay')?.value || doc.getElementById('gttungay')?.value || doc.getElementById('tungay')?.value || ''));
@@ -18554,7 +18567,7 @@
       let formDc = cleanText(doc.getElementById('diachi')?.value || doc.getElementById('txt_diachi')?.value || '');
       let form5Nam = formatBhxhDate(cleanText(doc.getElementById('thoigian_du5namlientuc')?.value || doc.getElementById('ngay5nam')?.value || doc.getElementById('gt_ngay5namlt')?.value || ''));
       let formCccd = cleanText(doc.getElementById('socccd')?.value || doc.getElementById('cccd')?.value || doc.getElementById('cmt')?.value || doc.getElementById('socmt')?.value || '').replace(/\D/g, '');
-      const maBn = getNoiTruMaBenhNhan(doc) || '';
+      let maBn = getNoiTruMaBenhNhan(doc) || ''; // let: được gán lại khi tra theo mã thẻ bên dưới
 
       // TỰ ĐỘNG LẤY THÔNG TIN & NGÀY 5 NĂM TỪ DATAGRID / JQGRID
       let grid5Nam = '';
@@ -18622,7 +18635,7 @@
             if (hisData.TEN_BENH_NHAN || hisData.HOTEN || hisData.hoten) formHt = cleanText(hisData.TEN_BENH_NHAN || hisData.HOTEN || hisData.hoten);
             const hisNs = formatBhxhDate(cleanText(hisData.NGAY_SINH || hisData.NGAYSINH || hisData.namsinh || ''));
             if (hisNs) formNs = hisNs;
-            if (hisData.GIOI_TINH || hisData.GIOITINH || hisData.gioitinh) formGt = cleanText(hisData.GIOI_TINH || hisData.GIOITINH || hisData.gioitinh);
+            formGt = pickHisGender(hisData) || formGt;
             if (hisData.SO_CMT || hisData.SO_CCCD || hisData.CMND || hisData.socmt || hisData.cccd) formCccd = cleanText(hisData.SO_CMT || hisData.SO_CCCD || hisData.CMND || hisData.socmt || hisData.cccd).replace(/\D/g, '');
             if (!formNoidk && (hisData.MA_NOI_DKKCB_BD || hisData.NOIDANGKY_KCB || hisData.noidangky)) formNoidk = cleanText(hisData.MA_NOI_DKKCB_BD || hisData.NOIDANGKY_KCB || hisData.noidangky);
             if (hisData.GT_THE_TU || hisData.TUNGAY || hisData.THE_TUNGAY) formTn = formatBhxhDate(cleanText(hisData.GT_THE_TU || hisData.TUNGAY || hisData.THE_TUNGAY));
@@ -18715,7 +18728,7 @@
         const card = cleanCardNumberGlobal(hisData.SO_THE_BAOHIEM_YTE || hisData.SOBHYT || hisData.MA_THE || hisData.sobhyt || hisData.sothe || '');
         const ht = cleanText(hisData.TEN_BENH_NHAN || hisData.HOTEN || hisData.hoten);
         const ns = formatBhxhDate(cleanText(hisData.NGAY_SINH || hisData.NGAYSINH || hisData.namsinh));
-        const gt = cleanText(hisData.GIOI_TINH || hisData.GIOITINH || hisData.gioitinh);
+        const gt = pickHisGender(hisData);
         const cccd = cleanText(hisData.SO_CMT || hisData.SO_CCCD || hisData.CMND || hisData.socmt || hisData.cccd).replace(/\D/g, '');
         const noidk = cleanText(hisData.MA_NOI_DKKCB_BD || hisData.MA_DKBD || hisData.MADKBD || hisData.NOIDANGKY_KCB || hisData.NOIDANGKY || hisData.noidangky);
         const tn = formatBhxhDate(cleanText(hisData.GT_THE_TU || hisData.TUNGAY || hisData.THE_TUNGAY || hisData.GTTHETU || hisData.tungay));
@@ -19201,8 +19214,9 @@
       }
     }
 
-    // Fallback năm sinh từ dữ liệu đã từng kiểm tra trước đó
-    if (!ngaysinh && window.__lastBhytVerifiedData?.data?.ngaySinh) {
+    // Fallback năm sinh từ dữ liệu đã từng kiểm tra trước đó (CHỈ khi cùng mã thẻ, tránh lấy nhầm của bệnh nhân trước)
+    const lastCard = cleanCardNumber(window.__lastBhytVerifiedData?.data?.maThe);
+    if (!ngaysinh && sobhyt && lastCard && lastCard.slice(-10) === sobhyt.slice(-10) && window.__lastBhytVerifiedData.data.ngaySinh) {
       ngaysinh = formatBhxhDate(window.__lastBhytVerifiedData.data.ngaySinh);
       if (ngaysinh && !altDobs.includes(ngaysinh)) altDobs.push(ngaysinh);
     }
@@ -19568,7 +19582,7 @@
             if (cardFromHis) sobhyt = cardFromHis;
             if (hisData.TEN_BENH_NHAN || hisData.HOTEN || hisData.hoten) hoten = cleanText(hisData.TEN_BENH_NHAN || hisData.HOTEN || hisData.hoten);
             if (hisData.NGAY_SINH || hisData.NGAYSINH || hisData.namsinh) ngaysinh = formatBhxhDate(cleanText(hisData.NGAY_SINH || hisData.NGAYSINH || hisData.namsinh));
-            if (hisData.GIOI_TINH || hisData.GIOITINH || hisData.gioitinh) gioitinh = cleanText(hisData.GIOI_TINH || hisData.GIOITINH || hisData.gioitinh);
+            gioitinh = pickHisGender(hisData) || gioitinh;
             if (hisData.SO_CMT || hisData.SO_CCCD || hisData.CMND || hisData.socmt || hisData.cccd) socccd = cleanText(hisData.SO_CMT || hisData.SO_CCCD || hisData.CMND || hisData.socmt || hisData.cccd).replace(/\D/g, '');
             if (hisData.MA_NOI_DKKCB_BD || hisData.NOIDANGKY_KCB || hisData.noidangky) noidangky = cleanText(hisData.MA_NOI_DKKCB_BD || hisData.NOIDANGKY_KCB || hisData.noidangky);
             if (hisData.GT_THE_TU || hisData.TUNGAY || hisData.THE_TUNGAY) tungay = formatBhxhDate(cleanText(hisData.GT_THE_TU || hisData.TUNGAY || hisData.THE_TUNGAY));
@@ -19669,7 +19683,7 @@
 
       // Kiểm tra hợp lệ đầu vào
       if (!sobhyt && !socccd) {
-        showToastNotification('⚠️ Vui lòng chọn một bệnh nhân trong danh sách hoặc nhập Mã thẻ BHYT / CCCD!', 4000);
+        if (btnTrigger) btnTrigger.innerHTML = '<span>⚠ Chưa có số thẻ / CCCD</span>';
         return;
       }
 
@@ -19704,7 +19718,7 @@
       }
 
       if (!response) {
-        showToastNotification('❌ Không nhận được phản hồi từ Cổng tiếp nhận BHXH', 4000);
+        if (btnTrigger) btnTrigger.innerHTML = '<span>❌ Cổng không phản hồi</span>';
         return;
       }
 
@@ -19719,15 +19733,6 @@
       const currentNgayVao = extractNgayVaoFromContext({ ngayVao: ngayvao });
       const cardValidation = newCardInfo.hasNewCard ? validateCardWithNgayVao(currentNgayVao, newCardInfo.tuMoi, newCardInfo.denMoi) : { isLogical: true };
 
-      // Chỉ tự động cập nhật lại mã thẻ mới vào form khám bệnh nếu logic đợt điều trị hợp lệ!
-      if (newCardInfo.hasNewCard && cardValidation.isLogical) {
-        const cardInput = findKhamBenhBhytInput();
-        if (cardInput) {
-          cardInput.value = newCardInfo.theMoi;
-          cardInput.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
-
       // Lưu lại dữ liệu thẻ BHYT vừa kiểm tra thành công để khi người dùng mở modal Sửa thông tin BN, dữ liệu tự động đổ vào form!
       if (isSuccess && (d.maThe || d.hoTen)) {
         window.__lastBhytVerifiedData = {
@@ -19738,36 +19743,30 @@
         };
       }
 
-      const isOk = isSuccess && (maKetQua === '000' || maKetQua === '004');
-      const cardInput = findKhamBenhBhytInput();
+      // Đối chiếu TRƯỚC khi ghi mã thẻ mới vào form, để so đúng dữ liệu HIS đang có
+      const discrepancies = compareHisWithBhyt(captureHisFormSnapshot(pInfo), d, ghiChu, maKetQua);
 
-      if (isOk) {
+      // Chỉ tự động cập nhật lại mã thẻ mới vào form khám bệnh nếu logic đợt điều trị hợp lệ!
+      if (newCardInfo.hasNewCard && cardValidation.isLogical) {
+        const cardInput = findKhamBenhBhytInput();
         if (cardInput) {
-          cardInput.style.setProperty('border', '2px solid #059669', 'important');
-          cardInput.style.setProperty('box-shadow', '0 0 4px rgba(5, 150, 105, 0.4)', 'important');
+          cardInput.value = newCardInfo.theMoi;
+          cardInput.dispatchEvent(new Event('change', { bubbles: true }));
         }
-        if (btnTrigger) {
-          btnTrigger.style.setProperty('background', 'linear-gradient(135deg, #059669 0%, #047857 100%)', 'important');
-          btnTrigger.innerHTML = `
+      }
+
+      const btnState = getBhytBtnState({ isSuccess, maKetQua, data: d, ghiChu, hisCard: sobhyt, discrepancies });
+      const cardInput = findKhamBenhBhytInput();
+      if (cardInput) {
+        cardInput.style.setProperty('border', `2px solid ${btnState.border}`, 'important');
+      }
+      if (btnTrigger) {
+        btnTrigger.style.setProperty('background', btnState.background, 'important');
+        btnTrigger.innerHTML = `
             <span style="display: inline-flex; align-items: center; gap: 4px; color: #FFFFFF !important; font-weight: 700 !important;">
-              ✔ Thẻ hợp lệ
+              ${btnState.text}
             </span>
           `;
-        }
-      } else {
-        if (cardInput) {
-          cardInput.style.setProperty('border', '2px solid #dc2626', 'important');
-          cardInput.style.setProperty('box-shadow', '0 0 4px rgba(220, 38, 38, 0.4)', 'important');
-        }
-        if (btnTrigger) {
-          btnTrigger.style.setProperty('background', 'linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)', 'important');
-          btnTrigger.innerHTML = `
-            <span style="display: inline-flex; align-items: center; gap: 4px; color: #FFFFFF !important; font-weight: 700 !important;">
-              ❌ ${ghiChu ? (ghiChu.length > 20 ? ghiChu.slice(0, 20) + '...' : ghiChu) : 'Không hợp lệ'}
-            </span>
-          `;
-        }
-        showToastNotification(`❌ ${ghiChu || 'Lỗi kiểm tra thẻ BHYT'}`, 5000);
       }
 
       // HIỂN THỊ HỘP THÔNG BÁO GỌN GÀNG CÓ NÚT [X] TRÊN FORM KHÁM BỆNH (Chuẩn theo hình ảnh yêu cầu người dùng)
@@ -19783,6 +19782,7 @@
             maKetQua: maKetQua,
             isSuccess: isSuccess,
             patientInfo: pInfo,
+            discrepancies,
             compact: true,
             hideHistory: true,
             hideNewCardAlert: false
@@ -21548,11 +21548,11 @@
     }
 
     if (!sobhyt && !socccd && !hoten && !mayte) {
-      showToastNotification('⚠️ Vui lòng nhấp chuột chọn một bệnh nhân trong bảng danh sách trước khi kiểm tra!');
+      flashBhytBtnMessage(inlineBtn || floatingBtn, '⚠ Chưa chọn bệnh nhân');
       return;
     }
     if (!sobhyt && !socccd) {
-      showToastNotification(`⚠️ Bệnh nhân đang chọn [${hoten || mayte || 'được chọn'}] không có mã thẻ BHYT (đối tượng Viện phí / Thu phí).`);
+      flashBhytBtnMessage(inlineBtn || floatingBtn, '⚠ Không có thẻ BHYT');
       return;
     }
 
@@ -21648,18 +21648,15 @@
       resultArea.appendChild(thongBaoBox);
       applyBangKeExactWidth(resultArea);
 
-      const isOk = isSuccess && (maKetQua === '000' || maKetQua === '004');
+      const btnState = getBhytBtnState({ isSuccess, maKetQua, data: d, ghiChu, hisCard: sobhyt, discrepancies: bangKeDiscrepancies });
       const cardEl = document.getElementById('sobhyt') || document.querySelector('input[name="sobhyt"]');
       if (cardEl) {
-        cardEl.style.setProperty('border', isOk ? '2px solid #059669' : '2px solid #dc2626', 'important');
+        cardEl.style.setProperty('border', `2px solid ${btnState.border}`, 'important');
       }
 
       if (inlineBtn) {
-        inlineBtn.style.setProperty('background', isOk ? 'linear-gradient(135deg, #059669 0%, #047857 100%)' : 'linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)', 'important');
-        inlineBtn.innerHTML = `<span>${isOk ? '✔ Thẻ hợp lệ' : '❌ ' + (ghiChu ? (ghiChu.length > 18 ? ghiChu.slice(0, 18) + '...' : ghiChu) : 'Không hợp lệ')}</span>`;
-      }
-      if (!isOk) {
-        showToastNotification(`❌ ${ghiChu || 'Thẻ BHYT không hợp lệ hoặc đã hết hạn'}`, 5000);
+        inlineBtn.style.setProperty('background', btnState.background, 'important');
+        inlineBtn.innerHTML = `<span>${btnState.text}</span>`;
       }
 
       window.__lastVerifiedBangKePatientKey = `${sobhyt || ''}_${hoten || ''}_${formData.soba || ''}_${namsinh || ''}`;
@@ -21783,6 +21780,32 @@
         </div>
       </div>
     `;
+  }
+
+  // Trạng thái hiện trên nút sau khi kiểm tra: thẻ dùng được nhưng có trường sai lệch thì KHÔNG được báo "Thẻ hợp lệ"
+  function getBhytBtnState({ isSuccess, maKetQua, data, ghiChu, hisCard, discrepancies }) {
+    const n = (discrepancies || []).length;
+    const ok = Boolean(isSuccess && (['000', '00', '004'].includes(maKetQua) || isOldCardStillCoveringEpisode(maKetQua, data, ghiChu, hisCard)));
+    if (!ok) {
+      const t = ghiChu ? (ghiChu.length > 20 ? ghiChu.slice(0, 20) + '...' : ghiChu) : 'Không hợp lệ';
+      return { ok, text: `❌ ${t}`, border: '#dc2626', background: 'linear-gradient(135deg, #dc2626 0%, #b91c1c 100%)' };
+    }
+    if (n) return { ok, text: `⚠ Có ${n} sai lệch`, border: '#d97706', background: 'linear-gradient(135deg, #d97706 0%, #b45309 100%)' };
+    return { ok, text: '✔ Thẻ hợp lệ', border: '#059669', background: 'linear-gradient(135deg, #059669 0%, #047857 100%)' };
+  }
+
+  // Báo ngắn ngay trên nút (toast đã bỏ nên không báo ở đây thì bấm nút không thấy gì)
+  function flashBhytBtnMessage(btn, text) {
+    if (!btn || btn.disabled) return;
+    const html = btn.innerHTML;
+    btn.disabled = true;
+    btn.style.setProperty('background', 'linear-gradient(135deg, #d97706 0%, #b45309 100%)', 'important');
+    btn.innerHTML = `<span>${text}</span>`;
+    setTimeout(() => {
+      btn.disabled = false;
+      btn.style.removeProperty('background');
+      btn.innerHTML = html;
+    }, 3000);
   }
 
   function buildThongBaoBoxElement({
