@@ -145,7 +145,8 @@
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  // ---- Chèn nút 🔑 vào từng dòng lưới ----
+  // ---- Chèn nút 🔑 vào từng dòng lưới (đặt bên TRÁI để luôn thấy, không phụ thuộc bề ngang màn hình) ----
+  const firstCell = rowEl => Array.from(rowEl.querySelectorAll('[role="gridcell"]')).find(c => getComputedStyle(c).display !== 'none');
   function injectRow(rowEl) {
     const m = rowEl.id && rowEl.id.match(/^row(\d+)list_nhanvien$/);
     if (!m) return;
@@ -163,10 +164,28 @@
       btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); const dd = rowData(btn.dataset.idn); if (dd) openPopup(dd); });
     }
     btn.dataset.idn = m[1];
+    // đẩy nội dung ô đầu tiên (Họ tên) sang phải để nút không che chữ
+    const c = firstCell(rowEl);
+    const inner = c && c.querySelector('div');
+    if (inner && !inner.dataset.bhytPad) { inner.dataset.bhytPad = '1'; inner.style.paddingLeft = '26px'; }
   }
   function injectAll() {
     const rows = document.querySelectorAll(GRID + ' [role="row"][id^="row"]');
     rows.forEach(injectRow);
+    shiftHeader();
+  }
+  // Đẩy tiêu đề cột đầu tiên sang phải + đặt nhãn 🔑 cho khớp phần chừa chỗ nút
+  function shiftHeader() {
+    const hdr = Array.from(document.querySelectorAll(GRID + ' [role="columnheader"]')).find(h => getComputedStyle(h).display !== 'none');
+    if (!hdr || hdr.dataset.bhytPad) return;
+    hdr.dataset.bhytPad = '1';
+    const lbl = hdr.querySelector('span') || hdr.querySelector('div > div') || hdr.firstElementChild;
+    if (lbl) lbl.style.paddingLeft = '26px';
+    const tag = document.createElement('span');
+    tag.className = 'bhyt-mk-hdr';
+    tag.textContent = '🔑';
+    tag.title = 'Cột đổi mật khẩu nhanh';
+    hdr.appendChild(tag);
   }
 
   function start() {
@@ -186,9 +205,10 @@
 
   const style = document.createElement('style');
   style.textContent =
-    '.bhyt-mk-btn { position: absolute; right: 3px; top: 2px; z-index: 50; padding: 0 4px; height: 22px; line-height: 20px;' +
-    ' font-size: 13px; cursor: pointer; background: #fff; border: 1px solid #1d6f42; border-radius: 3px; opacity: .85; }' +
+    '.bhyt-mk-btn { position: absolute; left: 2px; top: 3px; z-index: 50; padding: 0 3px; height: 21px; line-height: 19px;' +
+    ' font-size: 13px; cursor: pointer; background: #fff; border: 1px solid #1d6f42; border-radius: 3px; opacity: .9; }' +
     '.bhyt-mk-btn:hover { opacity: 1; background: #e8f5e9; }' +
+    '.bhyt-mk-hdr { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); font-size: 12px; z-index: 5; }' +
     '#bhyt-mk-overlay { position: fixed; inset: 0; z-index: 2147483000; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; }' +
     '#bhyt-mk-dialog { width: 380px; max-width: 92vw; background: #fff; border-radius: 6px; font: 13px Arial; box-shadow: 0 6px 24px rgba(0,0,0,.4); overflow: hidden; }' +
     '#bhyt-mk-dialog .bmk-h { background: #1d6f42; color: #fff; padding: 8px 12px; font-weight: bold; position: relative; }' +
