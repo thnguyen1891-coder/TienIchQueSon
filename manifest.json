@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tiện ích thông minh - TTYTKV Quế Sơn",
-  "version": "2.4.124",
-  "version_name": "2.4.124",
+  "version": "2.4.125",
+  "version_name": "2.4.125",
   "description": "Tiện ích kiểm tra thẻ BHYT từ Cổng BHXH Việt Nam và tự động điền thông tin tiếp nhận bệnh nhân trên VNPT HIS.",
   "action": {
     "default_popup": "popup.html",
@@ -139,7 +139,8 @@
         "*://*.vnpthis.vn/web_his/nhanvien*"
       ],
       "js": [
-        "nhanvien_export_main.js"
+        "nhanvien_export_main.js",
+        "nhanvien_matkhau.js"
       ],
       "run_at": "document_idle",
       "world": "MAIN"
