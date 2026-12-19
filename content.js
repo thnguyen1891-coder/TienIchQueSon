@@ -960,13 +960,26 @@
     return extractBangKeLabelDate(/^\s*Đến\s*khám\s*:?\s*$/i, scope);
   }
 
-  // Khoảng thời gian đợt điều trị trên trang bảng kê: "Đến khám" -> "Kết thúc" (chưa kết thúc thì tính đến hôm nay)
-  // Trả về { covers, ngayVao, ketThuc } nếu thẻ cũ [tuCu, denCu] phủ trọn đợt điều trị; null nếu không xác định được
-  function getOldCardEpisodeCoverage(tuCu, denCu) {
-    if (!(typeof isBangKePage === 'function' && isBangKePage())) return null;
-    const ngayVao = extractBangKeDenKhamDate(document);
+  // Khoảng thời gian đợt khám/điều trị:
+  // - Bảng kê nội trú / BANT: "Đến khám" -> "Kết thúc" (chưa kết thúc thì tính đến hôm nay)
+  // - Bảng kê ngoại trú (kiemtrabangke): "Ngày khám" (#ngaykham) -> ngày hoàn tất khám / thanh toán, không có thì trong ngày khám
+  // - Trang khác: ngày vào của BN đang chọn -> hôm nay
+  // Trả về { covers, ngayVao, ketThuc } (covers = thẻ cũ [tuCu, denCu] phủ trọn đợt); null nếu không xác định được
+  function getOldCardEpisodeCoverage(tuCu, denCu, ngayVaoDaBiet = '') {
+    const onBangKe = typeof isBangKePage === 'function' && isBangKePage();
+    let ngayVao = onBangKe ? extractBangKeDenKhamDate(document) : '';
+    let ketThuc = ngayVao ? extractBangKeLabelDate(/^\s*Kết\s*thúc\s*:?\s*$/i, document) : '';
+    if (!ngayVao && onBangKe) {
+      ngayVao = formatBhxhDate((document.getElementById('ngaykham')?.value || '').trim());
+      if (ngayVao) {
+        const m = ['ktbkgiothanhtoan', 'ktbkgiohtkham']
+          .map(id => String(document.getElementById(id)?.value || '').match(/\d{1,2}\/\d{1,2}\/\d{4}/))
+          .find(Boolean);
+        ketThuc = m ? m[0] : ngayVao;
+      }
+    }
+    if (!ngayVao) ngayVao = ngayVaoDaBiet || extractNgayVaoFromContext();
     if (!ngayVao) return null;
-    const ketThuc = extractBangKeLabelDate(/^\s*Kết\s*thúc\s*:?\s*$/i, document);
     const tsVao = parseDateOnlyToTimestamp(ngayVao);
     const tsRa = parseDateOnlyToTimestamp(ketThuc || getTodayDateStr());
     const tsTu = parseDateOnlyToTimestamp(formatBhxhDate(tuCu) || tuCu);
@@ -975,10 +988,15 @@
     return { covers: tsTu <= tsVao && tsRa <= tsDen, ngayVao, ketThuc };
   }
 
-  // Mã 010 (thẻ hết hạn) nhưng thẻ đang dùng còn giá trị suốt đợt điều trị trên bảng kê
-  function isExpiredCardStillCoveringEpisode(d, note) {
+  // Mã 010 (thẻ hết hạn), 003 / 004 (đã được cấp thẻ mới) nhưng thẻ đang dùng trên HIS
+  // còn giá trị suốt đợt khám/điều trị -> không phải sai lệch.
+  // HIS đang để sẵn mã thẻ MỚI (chưa có hiệu lực) thì vẫn phải cảnh báo.
+  function isOldCardStillCoveringEpisode(code, d, note, hisCard) {
+    if (!['010', '003', '004'].includes(code)) return false;
     try {
       const info = detectNewBhytCard(d || {}, null, note || '');
+      const clean = s => String(s || '').replace(/\s+/g, '').toUpperCase();
+      if (info.theMoi && clean(hisCard) === clean(info.theMoi) && clean(info.theMoi) !== clean(info.theCu)) return false;
       let tuCu = info.tuCu, denCu = info.denCu;
       const mHan = String(note || '').match(/Hạn\s*thẻ\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})\s*-\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
       if (mHan && (!tuCu || !denCu)) { tuCu = tuCu || mHan[1]; denCu = denCu || mHan[2]; }
@@ -1361,7 +1379,7 @@
     }
 
     // Thẻ cũ còn giá trị suốt đợt điều trị (Đến khám -> Kết thúc) -> không cảnh báo, giữ thẻ cũ cho đợt này
-    const oldCover = !validation.isLogical ? getOldCardEpisodeCoverage(newCardInfo.tuCu, newCardInfo.denCu) : null;
+    const oldCover = !validation.isLogical ? getOldCardEpisodeCoverage(newCardInfo.tuCu, newCardInfo.denCu, currentNgayVao) : null;
     if (oldCover && oldCover.covers) {
       return `
         <div class="bhyt-success-dotdieutri">
@@ -10443,6 +10461,8 @@
           message: luanvvMsg
         });
         suamauinput('#chuoinhandang, #tlmiengiam', 3);
+      } else if (isOldCardStillCoveringEpisode(code, d, note, snapshot.hisSobhyt)) {
+        // Thẻ trên HIS còn giá trị suốt đợt khám/điều trị -> không phải sai lệch
       } else if (code === '003' || code === '004') {
         const maMoi = d.maTheMoi || '(Có thẻ mới)';
         const tuMoi = formatBhxhDate(d.gtTheTuMoi || '');
@@ -10456,8 +10476,6 @@
           severity: code === '003' ? 'error' : 'warning',
           message: luanvvMsg
         });
-      } else if (code === '010' && isExpiredCardStillCoveringEpisode(d, note)) {
-        // Thẻ hết hạn tại thời điểm tra cứu nhưng còn giá trị suốt đợt điều trị -> không phải sai lệch
       } else if (code === '010' || code === '110' || (code >= '120' && code <= '124') || code === '050') {
         discrepancies.push({
           field: 'sobhyt',
@@ -21412,7 +21430,7 @@
         // Chỉ thêm cảnh báo sai lệch trạng thái thẻ cho các lỗi nghiệp vụ thực tế của thẻ (hết hạn, khóa thẻ, thu hồi...)
         // TUYỆT ĐỐI không sinh cảnh báo sai lệch cho các lỗi xác thực kỹ thuật Cổng (401, lỗi token, lỗi kết nối...)
         const isAuthOrTechnicalError = code === '401' || code === '500' || /token/i.test(luanvvMsg) || /xác\s*thực/i.test(luanvvMsg) || /kết\s*nối/i.test(luanvvMsg);
-        const stillCovers = code === '010' && isExpiredCardStillCoveringEpisode(d, ghiChuCong || d.ghiChu || '');
+        const stillCovers = isOldCardStillCoveringEpisode(code, d, ghiChuCong || d.ghiChu || '', hisData.sobhyt);
         if (!isAuthOrTechnicalError && !stillCovers && code && code !== '000' && code !== '00') {
           discrepancies.push({
             field: 'trangthai',
