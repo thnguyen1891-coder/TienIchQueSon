@@ -205,7 +205,8 @@
 
   const style = document.createElement('style');
   style.textContent =
-    '.bhyt-mk-btn { position: absolute; left: 2px; top: 3px; z-index: 50; padding: 0 3px; height: 21px; line-height: 19px;' +
+    // z-index phải cao hơn ô lưới jqxGrid (~800) nếu không nút bị ô đè mất
+    '.bhyt-mk-btn { position: absolute; left: 2px; top: 3px; z-index: 1500; padding: 0 3px; height: 21px; line-height: 19px;' +
     ' font-size: 13px; cursor: pointer; background: #fff; border: 1px solid #1d6f42; border-radius: 3px; opacity: .9; }' +
     '.bhyt-mk-btn:hover { opacity: 1; background: #e8f5e9; }' +
     '.bhyt-mk-hdr { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); font-size: 12px; z-index: 5; }' +
