@@ -1492,7 +1492,9 @@ async function executeRealBhytCheck(payload, senderTabId = null, sendResponseCal
   if (!dob) {
     dob = cleanDob;
   }
-  const gender = result.gioiTinh || 'Nam';
+  // Cổng không trả giới tính -> lấy từ ghi chú, không có thì để null (KHÔNG tự gán "Nam": sẽ báo sai / điền sai)
+  const mGt = rawGhiChu.match(/Giới\s*tính\s*:\s*(Nam|Nữ)/i);
+  const gender = result.gioiTinh || (mGt ? mGt[1] : null);
 
   let address = result.diaChi || '';
   if (!address) {

@@ -272,7 +272,7 @@ function initEvents() {
       `Mã thẻ: ${(d.maTheGoc || d.maThe || '').replace(/\s+/g, '')}`,
       d.maSoBhxh ? `Mã số BHXH: ${d.maSoBhxh}` : null,
       `Họ và tên: ${d.hoTen}`,
-      `Ngày sinh: ${d.ngaySinh} (${d.gioiTinh})`,
+      `Ngày sinh: ${d.ngaySinh} (${d.gioiTinh || '---'})`,
       `Số CCCD: ${d.soCCCD}`,
       `Hạn thẻ: ${d.gtTheTu} đến ${d.gtTheDen}`,
       `Mức hưởng: ${d.mucHuong}`,

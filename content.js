@@ -9995,12 +9995,34 @@
   // THUẬT TOÁN ĐỐI CHIẾU THÔNG TIN THẺ BHYT (TÍCH HỢP CHUẨN THEO PLUGIN LUANVV)
   // GIỮ NGUYÊN FORMAT GIAO DIỆN CỦA DỰ ÁN CHÚNG TA
   // =========================================================================
+  // Các mã mà Cổng BHXH vẫn trả ĐỦ thông tin thẻ (giới tính, ngày sinh, địa chỉ, hạn thẻ...) -> phải đối chiếu với HIS:
+  // 000 hợp lệ · 003 / 004 đã cấp thẻ mới · 010 thẻ hết hạn
+  function isBhytInfoComparable(code) {
+    return ['', '00', '000', '003', '003.1', '004', '010'].includes(code);
+  }
+
+  // Thông tin thẻ dùng để đối chiếu: HIS đang để mã thẻ MỚI thì so hạn thẻ / nơi ĐK của thẻ mới, còn lại so thẻ hiện tại
+  function pickCardInfoForCompare(d, note, hisCard) {
+    const clean = s => String(s || '').replace(/\s+/g, '').toUpperCase();
+    const info = detectNewBhytCard(d, null, note || '');
+    if (!info.hasNewCard || clean(hisCard) !== clean(info.theMoi)) return d;
+    return {
+      ...d,
+      gtTheTu: info.tuMoi || d.gtTheTu,
+      gtTheDen: info.denMoi || d.gtTheDen,
+      maDKBD: info.maDkbdMoi || d.maDKBD,
+      tenDKBD: info.maDkbdMoi ? info.tenDkbdMoi : d.tenDKBD
+    };
+  }
+
   function compareHisWithBhyt(snapshot, cardData, ghiChuCong = '', maKetQua = '') {
     if (!snapshot) return [];
     const discrepancies = [];
-    const d = cardData || {};
+    let d = cardData || {};
     const note = String(ghiChuCong || d.ghiChu || d.thongBao || '').trim();
     const code = String(maKetQua || d.maKetQua || '000').trim();
+    const dGoc = d;
+    d = pickCardInfoForCompare(d, note, snapshot.hisSobhyt);
 
     const isBK = typeof isBangKePage === 'function' && isBangKePage();
     const hantheSelector = isBK
@@ -10025,15 +10047,17 @@
     suamauinput('#thoigian_du5namlientuc_tnhc, input[name="thoigian_du5namlientuc_tnhc"], #thoigian_du5namlientuc, input[name="thoigian_du5namlientuc"], #ngay_bh_du_5nam, input[name="ngay_bh_du_5nam"], #suatt_thoigian_du5namlientuc, #suatt_ngay_bh_du_5nam, #thoidiem5nam', 4);
 
     // =========================================================================
-    // TRƯỜNG HỢP 1: THẺ HỢP LỆ (MÃ 000 HOẶC 00)
+    // TRƯỜNG HỢP 1: CỔNG TRẢ ĐỦ THÔNG TIN THẺ (MÃ 000, 003, 004, 010)
     // ĐỐI CHIẾU TOÀN DIỆN THÔNG TIN THẺ VÀ THÔNG TIN HÀNH CHÍNH
     // =========================================================================
-    if (code === '000' || code === '00' || code === '') {
+    if (isBhytInfoComparable(code)) {
       // Tô xanh Chuỗi nhận dạng, TL miễn giảm và Thời gian đủ 5 năm liên tục theo yêu cầu người dùng
-      highlightFieldSuccessOnly('chuoinhandang');
-      highlightFieldSuccessOnly('tlmiengiam');
-      if (hasValidBhytInfoOnForm()) {
-        highlightFieldSuccessOnly('thoigian_du5namlientuc');
+      if (code === '000' || code === '00' || code === '') {
+        highlightFieldSuccessOnly('chuoinhandang');
+        highlightFieldSuccessOnly('tlmiengiam');
+        if (hasValidBhytInfoOnForm()) {
+          highlightFieldSuccessOnly('thoigian_du5namlientuc');
+        }
       }
 
       // 1. So sánh Nơi đăng ký ban đầu (maDKBD)
@@ -10041,7 +10065,7 @@
       const congMa5 = (congMaDkbd.match(/\b\d{5}\b/) || [''])[0] || congMaDkbd.replace(/\D/g, '').slice(0, 5);
       const congTenDkbd = (d.tenDKBD || d.tenDKBDMoi || '').trim();
 
-      const hisNoiKcbRaw = sanitizeCskcb(snapshot.hisNoiKcb || '').trim();
+      let hisNoiKcbRaw = sanitizeCskcb(snapshot.hisNoiKcb || '').trim(); // let: được gán lại khi dò DOM bên dưới
 
       // Bắt chính xác mã 5 số từ hisNoiKcbRaw (chỉ nhận cụm 5 chữ số liên tiếp, tuyệt đối không bắt số 1, 2 từ tên trạm)
       let hisMa5 = '';
@@ -10461,7 +10485,7 @@
           message: luanvvMsg
         });
         suamauinput('#chuoinhandang, #tlmiengiam', 3);
-      } else if (isOldCardStillCoveringEpisode(code, d, note, snapshot.hisSobhyt)) {
+      } else if (isOldCardStillCoveringEpisode(code, dGoc, note, snapshot.hisSobhyt)) {
         // Thẻ trên HIS còn giá trị suốt đợt khám/điều trị -> không phải sai lệch
       } else if (code === '003' || code === '004') {
         const maMoi = d.maTheMoi || '(Có thẻ mới)';
@@ -21241,8 +21265,10 @@
   // =========================================================================
   function compareHisWithBhytBangKe(hisData, cardData, ghiChuCong = '', maKetQua = '') {
     const discrepancies = [];
-    const d = cardData || {};
+    const dGoc = cardData || {};
+    const d = pickCardInfoForCompare(dGoc, ghiChuCong || dGoc.ghiChu || '', hisData.sobhyt);
     const code = String(maKetQua || d.maKetQua || '000').trim();
+    const isCode000 = code === '000' || code === '00' || code === '';
     const luanvvMsg = LUANVV_ERROR_MESSAGES[code] || ghiChuCong || d.ghiChu || `Mã kết quả ${code}`;
 
     // Reset màu các input liên quan
@@ -21254,7 +21280,7 @@
     suamauinput('#hoten', 4);
     suamauinput('#sobhyt', 4);
 
-    if (code === '000' || code === '00' || code === '') {
+    if (isBhytInfoComparable(code)) {
       // 1. Nơi đăng ký KCB ban đầu
       const congMaDKBD = String(d.maDKBD || d.maDKBDMoi || '').trim();
       const congTenDKBD = String(d.tenDKBD || d.tenDKBDMoi || '').trim();
@@ -21331,8 +21357,8 @@
       }
 
       // 3. Giới tính
-      const congGt = (d.gioiTinh === 1 || d.gioiTinh === '1' || String(d.gioiTinh).toLowerCase().includes('nam')) ? 'Nam' : ((d.gioiTinh === 2 || d.gioiTinh === '2' || String(d.gioiTinh).toLowerCase().includes('nữ') || String(d.gioiTinh).toLowerCase().includes('nu')) ? 'Nữ' : String(d.gioiTinh || '').trim());
-      const hisGt = (hisData.gioitinh || '').trim();
+      const congGt = getCongGender(d.gioiTinh);
+      const hisGt = getCongGender(hisData.gioitinh); // chữ "Nam"/"Nữ" hoặc mã 1/0/2 từ lưới
       if (congGt && hisGt && congGt.toLowerCase() !== hisGt.toLowerCase()) {
         discrepancies.push({
           field: 'gioitinh',
@@ -21391,7 +21417,8 @@
           suamauinput('#gttungay, #gtdenngay', 1);
         }
       }
-    } else {
+    }
+    if (!isCode000) {
       // Mã != 000
       if (code === '060' || code === '061') {
         discrepancies.push({
@@ -21430,7 +21457,7 @@
         // Chỉ thêm cảnh báo sai lệch trạng thái thẻ cho các lỗi nghiệp vụ thực tế của thẻ (hết hạn, khóa thẻ, thu hồi...)
         // TUYỆT ĐỐI không sinh cảnh báo sai lệch cho các lỗi xác thực kỹ thuật Cổng (401, lỗi token, lỗi kết nối...)
         const isAuthOrTechnicalError = code === '401' || code === '500' || /token/i.test(luanvvMsg) || /xác\s*thực/i.test(luanvvMsg) || /kết\s*nối/i.test(luanvvMsg);
-        const stillCovers = isOldCardStillCoveringEpisode(code, d, ghiChuCong || d.ghiChu || '', hisData.sobhyt);
+        const stillCovers = isOldCardStillCoveringEpisode(code, dGoc, ghiChuCong || d.ghiChu || '', hisData.sobhyt);
         if (!isAuthOrTechnicalError && !stillCovers && code && code !== '000' && code !== '00') {
           discrepancies.push({
             field: 'trangthai',
