@@ -87,6 +87,8 @@
   function openPopup(d) {
     closePopup();
     const ma = d.MA_NHANVIEN, mapb = d.MA_PHONGBAN, ten = d.TEN_NHANVIEN || '';
+    // Tên đăng nhập HIS = cột "Số CMT" của nhân viên
+    const tendn = String(d.SOCMT_NHANVIEN == null ? '' : d.SOCMT_NHANVIEN).trim();
     const ver = String(document.documentElement.dataset.bhytVer || '?').replace(/[^\d.]/g, '') || '?';
     overlay = document.createElement('div');
     overlay.id = 'bhyt-mk-overlay';
@@ -95,8 +97,8 @@
       '  <div class="bmk-h">🔑 Đổi mật khẩu nhanh <small>v' + ver + '</small><span class="bmk-x" title="Đóng">✕</span></div>' +
       '  <div class="bmk-b">' +
       '    <div class="bmk-info"><b>' + esc(ten) + '</b><br>Mã NV: ' + esc(ma) + ' · Phòng ban: ' + esc(mapb) + '</div>' +
-      '    <label>Tên đăng nhập <input type="text" class="bmk-user" value="' + esc(ma) + '"></label>' +
-      '    <div class="bmk-note">Mặc định tên đăng nhập = mã NV. Nếu tài khoản dùng tên khác thì sửa lại ô này.</div>' +
+      '    <label>Tên đăng nhập <input type="text" class="bmk-user" value="' + esc(tendn) + '"></label>' +
+      '    <div class="bmk-note">' + (tendn ? 'Lấy từ cột "Số CMT". Sai thì sửa lại ô này.' : 'Nhân viên chưa có "Số CMT" - nhập tên đăng nhập.') + '</div>' +
       '    <label>Mật khẩu mới <input type="text" class="bmk-new" placeholder="để trống nếu chỉ reset về ' + MK_MACDINH + '"></label>' +
       '    <div class="bmk-act">' +
       '      <button type="button" class="bmk-reset">Reset về ' + MK_MACDINH + '</button>' +
@@ -134,7 +136,7 @@
         log('B2: đổi sang mật khẩu mới...');
         const r = await changePw(user, MK_MACDINH, np);
         if (r === '0') log('✅ Đã đổi mật khẩu thành công cho ' + user, 'ok');
-        else log('⚠ Đã reset về ' + MK_MACDINH + ' nhưng đổi sang mật khẩu mới KHÔNG thành công (tên đăng nhập có thể khác mã NV). Sửa lại "Tên đăng nhập" rồi thử lại.', 'err');
+        else log('⚠ Đã reset về ' + MK_MACDINH + ' nhưng đổi sang mật khẩu mới KHÔNG thành công (kiểm tra lại "Tên đăng nhập" / Số CMT). Sửa rồi thử lại.', 'err');
       } catch (e) { log('❌ Lỗi: ' + e.message + ' (mật khẩu có thể đang ở ' + MK_MACDINH + ')', 'err'); }
       busy(false);
     });
