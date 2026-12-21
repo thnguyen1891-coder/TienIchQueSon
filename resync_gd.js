@@ -110,7 +110,16 @@
     if (!k) return [];
     const m = +k.mm, y = +k.yyyy;
     const nx = m === 12 ? { mm: '01', yyyy: String(y + 1) } : { mm: String(m + 1).padStart(2, '0'), yyyy: String(y) };
-    return [k, nx];
+    // Bỏ kỳ ở TƯƠNG LAI (vd ra 12/2026 thì chưa có kỳ 01/2027 - cổng chưa có năm 2027 trong danh sách)
+    const now = new Date(), cur = now.getFullYear() * 12 + now.getMonth() + 1;
+    return [k, nx].filter((q, i) => i === 0 || (+q.yyyy * 12 + +q.mm) <= cur);
+  }
+  // Ô tháng/năm của cổng có giá trị này không (năm mới chưa mở thì cổng chưa có trong danh sách)
+  function comboHas(name, text) {
+    const c = window[name];
+    if (!c) return false;
+    for (let i = 0; i < c.GetItemCount(); i++) if (String(c.GetItem(i).text).trim().toLowerCase() === String(text).toLowerCase()) return true;
+    return false;
   }
   const isHit = x => r => norm(r.ten) === norm(x.name) && raMatch(x.ngayRa, r.ra) && loaiMatch(x.loai, r.loai);
   // Các dòng khớp HS x trên MỌI trang của lưới (đã lọc theo tên). Dòng ở trang khác không còn tr -> chỉ dùng để đọc;
@@ -135,7 +144,9 @@
   // Tìm HS x ở các kỳ (tháng ra, tháng sau) với trạng thái tt/hs; dừng ở kỳ đầu tiên có dòng khớp
   async function findOnPortal(x, tt, hs) {
     let last = { hits: [], n: 0, ky: '' };
-    for (const { mm, yyyy } of kysOf(x.ngayRa)) {
+    for (const [i, { mm, yyyy }] of kysOf(x.ngayRa).entries()) {
+      // Kỳ phụ (tháng sau) mà cổng chưa có năm/tháng đó -> bỏ qua, không báo lỗi
+      if (i > 0 && (!comboHas('cbx_nam', String(yyyy)) || !comboHas('cbx_thang', String(Number(mm))))) continue;
       await searchMonth(mm, yyyy, tt, hs);
       await filterName(x.name);
       const r = await hitsAllPages(x);
