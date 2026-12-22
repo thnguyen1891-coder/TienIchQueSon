@@ -3026,6 +3026,23 @@
 
   setupDsTiepNhanExportBridge();
 
+  // Vá lỗi HIS ở form "Thông tin hành chính bệnh nhân" (kiemtrabangke): khi sửa số thẻ, hàm kt_bhyt của HIS
+  // ghi tỷ lệ vào #tlmiengiam_dungtuyen_hc rồi chép sang #tlmg_hc, nhưng trang không có ô đó
+  // -> Tỷ lệ miễn giảm bị trống, bấm Lưu báo "Vui lòng kiểm tra lại thông tin thẻ BHYT".
+  // Chỉ thêm ô ẩn còn thiếu; việc tra tỷ lệ và kiểm tra thẻ vẫn do HIS làm.
+  function setupTlmgHcFix() {
+    const tl = document.getElementById('tlmg_hc');
+    if (!tl || document.getElementById('tlmiengiam_dungtuyen_hc')) return;
+    const h = document.createElement('input');
+    h.type = 'hidden';
+    h.id = 'tlmiengiam_dungtuyen_hc';
+    tl.after(h);
+  }
+  if (isBangKePage) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupTlmgHcFix, { once: true });
+    else setupTlmgHcFix();
+  }
+
 })();
 
 
