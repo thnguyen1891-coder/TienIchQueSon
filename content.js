@@ -24219,6 +24219,10 @@
   function isModalFormUnlocked(modal) {
     if (!modal) return false;
     // 1. Nếu đã được đánh dấu mở khóa sau khi người dùng bấm nút Sửa
+    // Cờ "đã bấm Sửa" chỉ có giá trị cho đúng bệnh nhân đã bấm (HIS dùng chung 1 hộp thoại cho mọi bệnh nhân)
+    const unlockDlg = modal.closest('.panel.window, .ui-dialog, .modal, .window, [role="dialog"]') || modal;
+    if (unlockDlg._unlockPatient !== undefined && unlockDlg._unlockPatient !== modalPatientKey(unlockDlg)) return false;
+    if (unlockDlg.querySelector('#sobhyt_hc')?.disabled) return false;
     if (modal.dataset?.formUnlocked === 'true' || modal._isFormUnlocked === true) return true;
 
     const dialog = modal.closest('.panel.window, .ui-dialog, .modal, .window, [role="dialog"]') || modal.parentElement || modal;
@@ -24254,67 +24258,15 @@
   }
 
   // =========================================================================
-  // THUẬT TOÁN BẢO VỆ & CỐ ĐỊNH MÃ THẺ BHYT TRÊN MODAL HÀNH CHÍNH (sobhyt_hc)
-  // 1. Tự động tìm kiếm mã thẻ chuẩn từ Cổng BHXH / Cache / jqGrid / Bảng kê
-  // 2. Đổ ngay kết quả vào ô sobhyt_hc khi form vừa mở hoặc khi kiểm tra xong
-  // 3. Chặn đứng hoàn toàn việc script của HIS cố tình gán hoặc trả về số 0
+  // Ô SỐ BHYT TRÊN MODAL HÀNH CHÍNH: LUÔN THEO HIS
+  // HIS dùng chung 1 hộp thoại cho mọi bệnh nhân -> KHÔNG nhớ rồi tự ghi lại số thẻ khi mở form / bấm Sửa / bấm Lưu
+  // (từng làm thẻ của bệnh nhân trước ghi đè sang bệnh nhân sau). Số thẻ chỉ đổi khi người dùng tự gõ
+  // hoặc bấm [Kiểm tra BHYT] lúc form đang ở chế độ sửa.
   // =========================================================================
 
-  function resolveBestBhytCardForModal(modal) {
-    if (!modal) return '';
-    // 1. Thẻ đã lưu trên chính modal hoặc thuộc tính data-last-good-card
-    if (modal._lastGoodCard && modal._lastGoodCard !== '0' && modal._lastGoodCard.length >= 8) {
-      return modal._lastGoodCard;
-    }
-    const elSobhytHc = modal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"], #suatt_sobhyt, input[name="suatt_sobhyt"], #sua_sobhyt, #bhyt, #sobhyt');
-    if (elSobhytHc) {
-      const dCard = elSobhytHc.dataset?.lastGoodCard || elSobhytHc.getAttribute('data-last-good-card') || elSobhytHc.getAttribute('data-last-card');
-      if (dCard && dCard !== '0' && dCard.length >= 8) return dCard;
-      const curVal = getInputValueThoroughly(elSobhytHc).trim();
-      if (curVal && curVal !== '0' && curVal.length >= 8) return curVal;
-    }
-
-    // 2. Thẻ vừa kiểm tra Cổng BHXH thành công
-    if (window.__lastBhytVerifiedData?.data?.maThe && window.__lastBhytVerifiedData.data.maThe !== '0' && window.__lastBhytVerifiedData.data.maThe.length >= 8) {
-      return window.__lastBhytVerifiedData.data.maThe;
-    }
-    if (window.__lastVerifiedBhytCard && window.__lastVerifiedBhytCard !== '0' && window.__lastVerifiedBhytCard.length >= 8) {
-      return window.__lastVerifiedBhytCard;
-    }
-    try {
-      const sCard = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('bhyt_last_verified_card') : '';
-      if (sCard && sCard !== '0' && sCard.length >= 8) return sCard;
-    } catch (_) {}
-
-    // 3. Trích xuất từ thông tin trên modal (chẳng hạn nếu có các ô the1..the4)
-    const mInfo = extractAllPatientInfoFromModal(modal);
-    if (mInfo && mInfo.sobhyt && mInfo.sobhyt !== '0' && mInfo.sobhyt.length >= 8) {
-      return mInfo.sobhyt;
-    }
-
-    // 4. Tra cứu cache nội trú / bảng kê theo mã y tế
-    const curMa = mInfo.mayte || (typeof getNoiTruMaBenhNhan === 'function' ? getNoiTruMaBenhNhan(document) : '');
-    if (curMa && noiTruPatientBhytCache.has(curMa)) {
-      const cached = noiTruPatientBhytCache.get(curMa);
-      const cCard = cached.SO_THE_BAOHIEM_YTE || cached.sobhyt || cached.maThe;
-      if (cCard && cCard !== '0' && cCard.length >= 8) return cCard;
-    }
-
-    // 5. Tra cứu từ dòng bệnh nhân đang chọn trên jqGrid bảng kê
-    const gridInfo = extractPatientInfoFromJqGrid();
-    if (gridInfo && gridInfo.sobhyt && gridInfo.sobhyt !== '0' && gridInfo.sobhyt.length >= 8) {
-      return gridInfo.sobhyt;
-    }
-
-    // 6. Tra cứu từ bảng chi tiết bệnh nhân bảng kê
-    const pTable = findBangKePatientTable();
-    if (pTable) {
-      const dtInfo = extractFieldsFromBangKeDetailTable(pTable);
-      if (dtInfo && dtInfo.sobhyt && dtInfo.sobhyt !== '0' && dtInfo.sobhyt.length >= 8) {
-        return dtInfo.sobhyt;
-      }
-    }
-    return '';
+  // Mã y tế của bệnh nhân đang hiển thị trên modal
+  function modalPatientKey(modal) {
+    return (modal?.querySelector('#mayte_hc, #suatt_mayte, #sua_mayte')?.value || '').trim();
   }
 
   function applyCardToSobhytHc(modal, card) {
@@ -24322,72 +24274,16 @@
     const cleanCard = String(card || '').trim().replace(/\s+/g, '').toUpperCase();
     if (!cleanCard || cleanCard === '0' || cleanCard.length < 8) return false;
 
-    modal._lastGoodCard = cleanCard;
-    window.__lastVerifiedBhytCard = cleanCard;
-    try {
-      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('bhyt_last_verified_card', cleanCard);
-      if (typeof document !== 'undefined' && document.documentElement) {
-        document.documentElement.dataset.verifiedCardNo = cleanCard;
-      }
-      window.dispatchEvent(new CustomEvent('bhyt_verified_card', { detail: { card: cleanCard } }));
-    } catch (_) {}
-
     const elSobhytHc = modal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"], #suatt_sobhyt, input[name="suatt_sobhyt"], #sua_sobhyt, #bhyt, #sobhyt');
     if (!elSobhytHc) return false;
 
     ensureInputEditable(elSobhytHc);
-    elSobhytHc.value = cleanCard;
-    elSobhytHc.dataset.lastGoodCard = cleanCard;
-    elSobhytHc.setAttribute('data-last-good-card', cleanCard);
-    elSobhytHc.setAttribute('data-last-card', cleanCard);
-
-    const jq = elSobhytHc.ownerDocument?.defaultView?.$ || window.$;
-    if (jq) {
-      try {
-        jq(elSobhytHc).val(cleanCard);
-        jq(elSobhytHc).data('bhyt17BaoCaoHCValue', cleanCard);
-      } catch (_) {}
+    if (elSobhytHc.value !== cleanCard) {
+      elSobhytHc.value = cleanCard;
+      // Báo HIS tra lại Chuỗi nhận dạng, Đối tượng thẻ, Tỷ lệ miễn giảm theo thẻ mới
+      if (elSobhytHc.id === 'sobhyt_hc') elSobhytHc.dispatchEvent(new Event('input', { bubbles: true }));
     }
     highlightModalFieldSuccess(elSobhytHc);
-
-    // Gắn bộ giám sát sự kiện blur / change / input để dập tắt ngay lập tức nếu HIS cố tình gán 0
-    if (!elSobhytHc.__bhytAntiZeroAttached) {
-      elSobhytHc.__bhytAntiZeroAttached = true;
-      const enforceCard = () => {
-        const curV = (elSobhytHc.value || '').trim();
-        if (curV === '0' || !curV) {
-          const cardToRestore = (elSobhytHc.dataset?.lastGoodCard && elSobhytHc.dataset.lastGoodCard !== '0' && elSobhytHc.dataset.lastGoodCard.length >= 8) ? elSobhytHc.dataset.lastGoodCard :
-                                (modal._lastGoodCard && modal._lastGoodCard !== '0' && modal._lastGoodCard.length >= 8) ? modal._lastGoodCard :
-                                (cleanCard && cleanCard !== '0' && cleanCard.length >= 8) ? cleanCard :
-                                (window.__lastVerifiedBhytCard && window.__lastVerifiedBhytCard !== '0' && window.__lastVerifiedBhytCard.length >= 8) ? window.__lastVerifiedBhytCard :
-                                (typeof resolveBestBhytCardForModal === 'function' ? resolveBestBhytCardForModal(modal) : '');
-          if (cardToRestore && cardToRestore !== '0' && cardToRestore.length >= 8) {
-            console.warn('[BHYT Extension] Phát hiện ô sobhyt_hc bị HIS chuyển thành 0 -> Khôi phục tức thì 0ms:', cardToRestore);
-            elSobhytHc.value = cardToRestore;
-            elSobhytHc.dataset.lastGoodCard = cardToRestore;
-            modal._lastGoodCard = cardToRestore;
-            if (jq) {
-              try { jq(elSobhytHc).val(cardToRestore); } catch (_) {}
-            }
-          }
-        } else if (curV.length >= 8 && curV !== '0') {
-          modal._lastGoodCard = curV;
-          elSobhytHc.dataset.lastGoodCard = curV;
-          window.__lastVerifiedBhytCard = curV;
-        }
-      };
-
-      elSobhytHc.addEventListener('blur', enforceCard, true);
-      elSobhytHc.addEventListener('change', enforceCard, true);
-      elSobhytHc.addEventListener('input', enforceCard, true);
-
-      // MutationObserver giám sát thuộc tính value trên chính ô sobhyt_hc
-      try {
-        const obs = new MutationObserver(() => enforceCard());
-        obs.observe(elSobhytHc, { attributes: true, attributeFilter: ['value'] });
-      } catch (_) {}
-    }
-
     return true;
   }
 
@@ -24410,7 +24306,9 @@
 
     // KHÔNG can thiệp ô "Ngày bắt đầu" (ngày vào đợt điều trị) — trường này do HIS quản lý
 
-    // 1. Mã thẻ BHYT (toàn phần & 4 ô) & Đối tượng thẻ (doituong_hc)
+    const elSobhytHc = modal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"]');
+
+    // 1. Mã thẻ BHYT (toàn phần & 4 ô). Chuỗi nhận dạng / Đối tượng thẻ do HIS tự tra theo số thẻ
     if (theChuan) {
       const maDt = theChuan.length >= 2 ? theChuan.substring(0, 2).toUpperCase() : '';
 
@@ -24448,29 +24346,6 @@
             setInputValueThoroughly(inp, theChuan);
             highlightModalFieldSuccess(inp);
           }
-        }
-      }
-
-      // 1G. BẢO TOÀN NGUYÊN VẸN Chuỗi nhận dạng (chuoind_hc) và Đối tượng thẻ (doituong_hc)
-      // Đây là 2 ô mặc định của HIS, tiện ích bảo toàn không để HIS xóa rỗng giá trị
-      const elChuoind = modal.querySelector('#chuoind_hc, input[name="chuoind_hc"]');
-      if (elChuoind) {
-        const curCnd = (elChuoind.value || '').trim();
-        const expectedCnd = curCnd || fillData.savedChuoind || (theChuan.length >= 3 ? theChuan.substring(0, 3).toUpperCase() : '');
-        if (expectedCnd && !curCnd) {
-          elChuoind.value = expectedCnd;
-          const jq = elChuoind.ownerDocument?.defaultView?.$ || window.$;
-          if (jq) try { jq(elChuoind).val(expectedCnd); } catch (_) {}
-        }
-      }
-      const elDoituong = modal.querySelector('#doituong_hc, input[name="doituong_hc"]');
-      if (elDoituong) {
-        const curDt = (elDoituong.value || '').trim();
-        const expectedDt = curDt || fillData.savedDoituong || '';
-        if (expectedDt && !curDt) {
-          elDoituong.value = expectedDt;
-          const jq = elDoituong.ownerDocument?.defaultView?.$ || window.$;
-          if (jq) try { jq(elDoituong).val(expectedDt); } catch (_) {}
         }
       }
 
@@ -25253,31 +25128,9 @@
     targetModal._bhytIsChecking = true;
     const doc = targetModal.ownerDocument || document;
 
-    // Lưu lại giá trị ban đầu của mã thẻ, chuỗi nhận dạng và đối tượng thẻ trên modal để bảo toàn 100%
-    let savedSobhyt = (targetModal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"], #suatt_sobhyt, input[name="suatt_sobhyt"], #sua_sobhyt, #bhyt, #sobhyt')?.value || '').trim();
-    if (!savedSobhyt || savedSobhyt === '0') {
-      savedSobhyt = resolveBestBhytCardForModal(targetModal);
-    }
-    if (savedSobhyt && savedSobhyt !== '0') {
-      applyCardToSobhytHc(targetModal, savedSobhyt);
-    }
-    const savedChuoind = (targetModal.querySelector('#chuoind_hc, input[name="chuoind_hc"]')?.value || '').trim();
-    const savedDoituong = (targetModal.querySelector('#doituong_hc, input[name="doituong_hc"]')?.value || '').trim();
-
-    // Bảo vệ liên tục trong thời gian gửi yêu cầu tới Cổng BHXH: Nếu script của HIS cố tình gán 0, khôi phục tức thì 0ms
-    const activeCheckingCard = savedSobhyt || resolveBestBhytCardForModal(targetModal);
-    let antiZeroCheckInterval = null;
-    if (activeCheckingCard && activeCheckingCard !== '0') {
-      antiZeroCheckInterval = setInterval(() => {
-        const el = targetModal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"], #suatt_sobhyt, input[name="suatt_sobhyt"], #sua_sobhyt, #bhyt, #sobhyt');
-        if (el) {
-          const v = (el.value || '').trim();
-          if (v === '0' || !v) {
-            applyCardToSobhytHc(targetModal, activeCheckingCard);
-          }
-        }
-      }, 50);
-    }
+    // Hộp thoại dùng chung cho mọi bệnh nhân: nếu đã đóng / chuyển bệnh nhân khác thì không được ghi gì vào form
+    const checkedPatient = modalPatientKey(targetModal);
+    const isSamePatient = () => isElementReallyVisible(targetModal) && modalPatientKey(targetModal) === checkedPatient;
 
 
     // 1. Tìm hoặc tạo hộp thông báo kết quả (msgBox)
@@ -25452,6 +25305,15 @@
         skipHistory: true // TỐI ƯU SIÊU TỐC: Modal sửa thông tin chỉ cần nạp thẻ BHYT & đối soát thẻ, không cần LSKCB
       }, 12000);
 
+      if (!isSamePatient()) {
+        console.warn('[BHYT Extension] Đã đóng form hoặc chuyển bệnh nhân khác trong lúc chờ Cổng BHXH -> bỏ kết quả.');
+        if (msgBox) {
+          msgBox.innerHTML = '';
+          msgBox.style.display = 'none';
+        }
+        return;
+      }
+
       if (!response || (!response.success && !response.data && !response.rawResult)) {
         if (msgBox) {
           msgBox.innerHTML = `<div style="padding: 8px 12px; border: 1.5px solid #ef4444; border-radius: 5px; background: #fef2f2; color: #b91c1c; font-size: 13px; font-weight: bold; width: 100% !important; max-width: 100% !important; box-sizing: border-box !important;">❌ ${response?.message || 'Không nhận được phản hồi từ Cổng BHXH.'}</div>`;
@@ -25470,7 +25332,7 @@
       const modalNgayVao = extractNgayVaoFromContext(null, targetModal);
       const cardValidation = newCardInfo.hasNewCard ? validateCardWithNgayVao(modalNgayVao, newCardInfo.tuMoi, newCardInfo.denMoi) : { isLogical: true };
 
-      const fillData = { d, raw, newCardInfo, cardValidation, curSobhyt: d.maThe || curSobhyt, curCccd, savedSobhyt, savedChuoind, savedDoituong };
+      const fillData = { d, raw, newCardInfo, cardValidation, curSobhyt: d.maThe || curSobhyt, curCccd };
 
       // Kiểm tra xem form đã được mở khóa (người dùng đã bấm nút [Sửa]) hay chưa
       const isUnlocked = isModalFormUnlocked(targetModal);
@@ -25494,62 +25356,29 @@
       const initialHisSnapshot = captureHisFormSnapshot(preFillPatientInfo);
       const modalDiscrepancies = compareHisWithBhyt(initialHisSnapshot, d, ghiChu, maKetQua);
 
-      // CƠ CHẾ ĐỔ KẾT QUẢ VÀO Ô sobhyt_hc VÀ GIỮ CỐ ĐỊNH:
-      // Bất kể form đang ở trạng thái khóa hay mở khóa, khi có kết quả BHYT chuẩn -> Đổ ngay mã thẻ vào sobhyt_hc!
+      // Số thẻ chỉ được đổ vào form khi người dùng đã bấm [Sửa] (xem applyBhytDataToModal bên dưới)
       const rawTheChuan = (newCardInfo?.hasNewCard && !cardValidation?.isLogical)
         ? (newCardInfo.theCu || d.maThe || raw.maThe || curSobhyt || '')
         : (newCardInfo?.theMoi || d.maThe || raw.maThe || curSobhyt || '');
       const theChuan = String(rawTheChuan || '').trim();
 
-      if (theChuan && theChuan !== '0') {
-        applyCardToSobhytHc(targetModal, theChuan);
-        setTimeout(() => applyCardToSobhytHc(targetModal, theChuan), 50);
-        setTimeout(() => applyCardToSobhytHc(targetModal, theChuan), 150);
-        setTimeout(() => applyCardToSobhytHc(targetModal, theChuan), 300);
-        setTimeout(() => applyCardToSobhytHc(targetModal, theChuan), 600);
-        setTimeout(() => applyCardToSobhytHc(targetModal, theChuan), 1200);
-      }
-
       if (isSuccess && (d.maThe || raw.maThe || d.hoTen || raw.hoTen)) {
         if (isUnlocked) {
           await applyBhytDataToModal(targetModal, fillData);
 
-          // Delayed re-fill & cleanup: Khôi phục ô Số BHYT nếu HIS reset về 0 và bảo toàn Chuỗi nhận dạng + Đối tượng thẻ
+          // Điền lại nếu HIS xóa trống ô Số BHYT ngay sau khi đổ (chỉ khi vẫn đúng bệnh nhân đó)
           const postFillCleanup = async () => {
+            if (!isSamePatient()) return;
             // Dọn dẹp nút TE1KT dư thừa nếu có
             removeRedundantTe1Elements(targetModal);
             if (!theChuan || theChuan === '0') return;
 
-            // 1. Bảo toàn sobhyt_hc an toàn không kích hoạt sự kiện reset
-            applyCardToSobhytHc(targetModal, theChuan);
-
-            // 2. Bảo toàn Chuỗi nhận dạng (chuoind_hc)
-            const cndInp = targetModal.querySelector('#chuoind_hc, input[name="chuoind_hc"]');
-            if (cndInp) {
-              const curCnd = (cndInp.value || '').trim();
-              const expectedCnd = curCnd || fillData.savedChuoind || (theChuan.length >= 3 ? theChuan.substring(0, 3).toUpperCase() : '');
-              if (expectedCnd && !curCnd) {
-                cndInp.value = expectedCnd;
-                const jq = cndInp.ownerDocument?.defaultView?.$ || window.$;
-                if (jq) try { jq(cndInp).val(expectedCnd); } catch (_) {}
-              }
-            }
-
-            // 3. Bảo toàn Đối tượng thẻ (doituong_hc)
-            const dtInp = targetModal.querySelector('#doituong_hc, input[name="doituong_hc"]');
-            if (dtInp) {
-              const curDt = (dtInp.value || '').trim();
-              const expectedDt = curDt || fillData.savedDoituong || '';
-              if (expectedDt && !curDt) {
-                dtInp.value = expectedDt;
-                const jq = dtInp.ownerDocument?.defaultView?.$ || window.$;
-                if (jq) try { jq(dtInp).val(expectedDt); } catch (_) {}
-              }
-            }
+            const hcInp = targetModal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"]');
+            const hcVal = (hcInp?.value || '').trim();
+            if (hcInp && (!hcVal || hcVal === '0') && document.activeElement !== hcInp) applyCardToSobhytHc(targetModal, theChuan);
 
             const cardInputs = targetModal.querySelectorAll('#suatt_sobhyt, input[name="suatt_sobhyt"], #sua_sobhyt, #sobhyt, input[name="sobhyt"], #mathe_bhyt, #so_the_bhyt');
             cardInputs.forEach(inp => {
-              if (inp === elSobhytHc) return;
               const cVal = getInputValueThoroughly(inp).trim();
               if (cVal === '0' || !cVal) {
                 setInputValueThoroughly(inp, theChuan);
@@ -25663,7 +25492,6 @@
         attachMsgBoxToModal(targetModal, msgBox);
       }
     } finally {
-      if (antiZeroCheckInterval) clearInterval(antiZeroCheckInterval);
       targetModal._bhytIsChecking = false;
       if (btn) {
         btn.disabled = false;
@@ -25955,22 +25783,6 @@
       attachMsgBoxToModal(modal, msgBox);
     }
 
-    // Tự động kiểm tra và đổ mã thẻ nếu ô sobhyt_hc hoặc suatt_sobhyt đang rỗng hoặc bằng 0
-    const sobhytInput = findSobhytInputInModal(modal) || modal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"], #suatt_sobhyt, input[name="suatt_sobhyt"]');
-    if (sobhytInput) {
-      const curVal = getInputValueThoroughly(sobhytInput).trim();
-      const bestCard = resolveBestBhytCardForModal(modal);
-      if (bestCard && bestCard !== '0') {
-        if (curVal === '0' || !curVal) {
-          console.log('[BHYT Extension] Gắn nút modal -> Đổ kết quả giá trị maThe vào ô sobhyt:', bestCard);
-          applyCardToSobhytHc(modal, bestCard);
-        } else if (curVal && curVal !== '0' && curVal.length >= 8) {
-          modal._lastGoodCard = curVal;
-          sobhytInput.dataset.lastGoodCard = curVal;
-        }
-      }
-    }
-
     console.log('[BHYT Extension] Đã gắn nút Kiểm tra BHYT vào modal thành công.');
     return btn;
   }
@@ -26188,47 +26000,9 @@
                 modalBody.dataset.formUnlocked = 'true';
                 console.log('[BHYT Extension] Người dùng đã bấm nút [Sửa] -> Form modal đã được mở khóa.');
 
-                // Ghi nhớ mã thẻ, chuỗi nhận dạng và đối tượng thẻ hợp lệ hiện tại TRƯỚC KHI HIS có thể reset về 0
-                let lastGoodCard = resolveBestBhytCardForModal(mWrap);
-                if (lastGoodCard) {
-                  applyCardToSobhytHc(mWrap, lastGoodCard);
-                }
-                const lastGoodChuoind = (mWrap.querySelector('#chuoind_hc, input[name="chuoind_hc"]')?.value || '').trim();
-                const lastGoodDoituong = (mWrap.querySelector('#doituong_hc, input[name="doituong_hc"]')?.value || '').trim();
-
-                // Tự động kiểm tra và bảo toàn mã thẻ BHYT, chống HIS reset về 0
-                const cleanZeroOnSua = () => {
-                  removeRedundantTe1Elements(mWrap);
-                  if (lastGoodCard) {
-                    applyCardToSobhytHc(mWrap, lastGoodCard);
-                  } else {
-                    const cInp = findSobhytInputInModal(mWrap);
-                    if (cInp) {
-                      const cVal = getInputValueThoroughly(cInp).trim();
-                      if (cVal && cVal !== '0' && cVal.length >= 8) {
-                        lastGoodCard = cVal;
-                      }
-                    }
-                  }
-
-                  // Bảo toàn Chuỗi nhận dạng và Đối tượng thẻ
-                  const cndInp = mWrap.querySelector('#chuoind_hc, input[name="chuoind_hc"]');
-                  if (cndInp && lastGoodChuoind && !cndInp.value) {
-                    cndInp.value = lastGoodChuoind;
-                    const jq = cndInp.ownerDocument?.defaultView?.$ || window.$;
-                    if (jq) try { jq(cndInp).val(lastGoodChuoind); } catch (_) {}
-                  }
-                  const dtInp = mWrap.querySelector('#doituong_hc, input[name="doituong_hc"]');
-                  if (dtInp && lastGoodDoituong && !dtInp.value) {
-                    dtInp.value = lastGoodDoituong;
-                    const jq = dtInp.ownerDocument?.defaultView?.$ || window.$;
-                    if (jq) try { jq(dtInp).val(lastGoodDoituong); } catch (_) {}
-                  }
-                };
-                cleanZeroOnSua();
-                setTimeout(cleanZeroOnSua, 50);
-                setTimeout(cleanZeroOnSua, 150);
-                setTimeout(cleanZeroOnSua, 300);
+                // Ghi nhớ form đang mở khóa cho bệnh nhân nào; KHÔNG đụng tới ô Số BHYT
+                mWrap._unlockPatient = modalPatientKey(mWrap);
+                removeRedundantTe1Elements(mWrap);
 
                 // TUYỆT ĐỐI BỎ CƠ CHẾ TỰ ĐỘNG ĐỔ CACHE KHI BẤM NÚT SỬA:
                 // Người dùng bắt buộc phải bấm Sửa trước, sau đó bấm Kiểm tra BHYT thì mới đổ dữ liệu.
@@ -26260,7 +26034,6 @@
                   const v = getInputValueThoroughly(elSobhytHc).trim();
                   if (v && v !== '0' && v.length >= 8) {
                     lastGoodCard = v;
-                    mWrap._lastGoodCard = v;
                   }
                 }
                 if (!lastGoodCard) {
@@ -26269,7 +26042,6 @@
                     const v = getInputValueThoroughly(anyCard).trim();
                     if (v && v !== '0' && v.length >= 8) {
                       lastGoodCard = v;
-                      mWrap._lastGoodCard = v;
                     }
                   }
                 }
@@ -26279,13 +26051,6 @@
               }
             }
 
-            if (!lastGoodCard) {
-              lastGoodCard = (window.__lastBhytVerifiedData?.data?.maThe || '') ||
-                             (window.__lastSavedModalPatientInfo?.sobhyt || '') ||
-                             (savedModalData?.sobhyt || '') ||
-                             (window.__lastVerifiedBhytCard || '');
-            }
-
             if (savedModalData) {
               window.__lastSavedModalPatientInfo = {
                 ...savedModalData,
@@ -26293,72 +26058,6 @@
                 timestamp: Date.now()
               };
             }
-
-            // Đảm bảo trước khi HIS submit lưu, ô Số BHYT không bị rỗng hoặc 0
-            for (const mWrap of openModals) {
-              if (mWrap.offsetParent !== null && mWrap.style.display !== 'none') {
-                const elSobhytHc = mWrap.querySelector('#sobhyt_hc, input[name="sobhyt_hc"]');
-                if (elSobhytHc && lastGoodCard) {
-                  const cVal = getInputValueThoroughly(elSobhytHc).trim();
-                  if (cVal === '0' || !cVal) {
-                    elSobhytHc.value = lastGoodCard;
-                    const jq = elSobhytHc.ownerDocument?.defaultView?.$ || window.$;
-                    if (jq) {
-                      try {
-                        jq(elSobhytHc).val(lastGoodCard);
-                        jq(elSobhytHc).data('bhyt17BaoCaoHCValue', lastGoodCard);
-                      } catch (_) {}
-                    }
-                  }
-                }
-              }
-            }
-
-            // Tự động kiểm tra và bảo toàn mã thẻ BHYT, chống HIS reset về 0 sau khi bấm Lưu
-            const cleanZeroOnSave = () => {
-              for (const mWrap of openModals) {
-                if (mWrap.offsetParent === null && mWrap.style.display === 'none') continue;
-                removeRedundantTe1Elements(mWrap);
-                const cardToKeep = (mWrap._lastGoodCard && mWrap._lastGoodCard !== '0' ? mWrap._lastGoodCard : '') ||
-                                   lastGoodCard ||
-                                   (window.__lastBhytVerifiedData?.data?.maThe || '') ||
-                                   (window.__lastSavedModalPatientInfo?.sobhyt || '') ||
-                                   (window.__lastVerifiedBhytCard || '');
-                if (!cardToKeep) continue;
-                const elSobhytHc = mWrap.querySelector('#sobhyt_hc, input[name="sobhyt_hc"]');
-                if (elSobhytHc) {
-                  const cVal = getInputValueThoroughly(elSobhytHc).trim();
-                  if (cVal === '0' || !cVal) {
-                    console.log('[BHYT Extension] Phát hiện ô sobhyt_hc bị HIS reset về 0 sau khi Lưu -> Khôi phục:', cardToKeep);
-                    applyCardToSobhytHc(mWrap, cardToKeep);
-                  } else if (cVal && cVal !== '0' && cVal.length >= 8) {
-                    lastGoodCard = cVal;
-                    mWrap._lastGoodCard = cVal;
-                  }
-                } else {
-                  const cInp = findSobhytInputInModal(mWrap);
-                  if (cInp) {
-                    const cVal = getInputValueThoroughly(cInp).trim();
-                    if (cVal === '0' || !cVal) {
-                      setInputValueThoroughly(cInp, cardToKeep);
-                    } else if (cVal && cVal !== '0' && cVal.length >= 8) {
-                      lastGoodCard = cVal;
-                      mWrap._lastGoodCard = cVal;
-                    }
-                  }
-                }
-              }
-            };
-            cleanZeroOnSave();
-            setTimeout(cleanZeroOnSave, 50);
-            setTimeout(cleanZeroOnSave, 100);
-            setTimeout(cleanZeroOnSave, 200);
-            setTimeout(cleanZeroOnSave, 300);
-            setTimeout(cleanZeroOnSave, 500);
-            setTimeout(cleanZeroOnSave, 800);
-            setTimeout(cleanZeroOnSave, 1200);
-            setTimeout(cleanZeroOnSave, 2000);
-            setTimeout(cleanZeroOnSave, 3000);
 
             const currentMaBn = getNoiTruMaBenhNhan?.(document) || savedModalData?.mayte;
             if (currentMaBn && savedModalData) {
@@ -26417,26 +26116,6 @@
           for (const m of openModals) {
             if (m.offsetParent !== null && m.style.display !== 'none') {
               applySaveSuccessNotice(m, msg);
-              const cardToKeep = (m._lastGoodCard && m._lastGoodCard !== '0' ? m._lastGoodCard : '') ||
-                                 (window.__lastBhytVerifiedData?.data?.maThe || '') ||
-                                 (window.__lastSavedModalPatientInfo?.sobhyt || '') ||
-                                 (window.__lastVerifiedBhytCard || '');
-              if (cardToKeep) {
-                const elSobhytHc = m.querySelector('#sobhyt_hc, input[name="sobhyt_hc"]');
-                if (elSobhytHc) {
-                  const cVal = getInputValueThoroughly(elSobhytHc).trim();
-                  if (cVal === '0' || !cVal) {
-                    elSobhytHc.value = cardToKeep;
-                    const jq = elSobhytHc.ownerDocument?.defaultView?.$ || window.$;
-                    if (jq) {
-                      try {
-                        jq(elSobhytHc).val(cardToKeep);
-                        jq(elSobhytHc).data('bhyt17BaoCaoHCValue', cardToKeep);
-                      } catch (_) {}
-                    }
-                  }
-                }
-              }
             }
           }
         }
@@ -26616,22 +26295,6 @@
                 }
               }
             } catch (_) {}
-
-            // TỰ ĐỘNG ĐỔ KẾT QUẢ GIÁ TRỊ CỦA maThe VÀO Ô sobhyt_hc KHI FORM ĐƯỢC MỞ & CHỐNG HIS RESET VỀ 0
-            const bestCard = resolveBestBhytCardForModal(modal);
-            if (bestCard && bestCard !== '0') {
-              const elSobhytHc = modal.querySelector('#sobhyt_hc, input[name="sobhyt_hc"]');
-              if (elSobhytHc) {
-                const cVal = getInputValueThoroughly(elSobhytHc).trim();
-                if (cVal === '0' || !cVal) {
-                  console.log('[BHYT Extension] Form hành chính vừa mở -> Đổ kết quả giá trị maThe vào ô sobhyt_hc:', bestCard);
-                  applyCardToSobhytHc(modal, bestCard);
-                } else if (cVal && cVal !== '0' && cVal.length >= 8) {
-                  modal._lastGoodCard = cVal;
-                  elSobhytHc.dataset.lastGoodCard = cVal;
-                }
-              }
-            }
           }
 
           // Dọn dẹp nút TE1KT dư thừa nếu có

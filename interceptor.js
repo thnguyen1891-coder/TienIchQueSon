@@ -627,10 +627,6 @@
     return (lastVerifiedDob || (typeof document !== 'undefined' ? document.documentElement?.dataset?.verifiedDob : '') || '').trim();
   }
 
-  function getActiveVerifiedCardNo() {
-    return (lastVerifiedBhytCardNo || window.__lastVerifiedBhytCard || (typeof document !== 'undefined' ? document.documentElement?.dataset?.verifiedCardNo : '') || '').trim();
-  }
-
   window.addEventListener('bhyt_verified_card', (e) => {
     if (e.detail?.card) {
       lastVerifiedBhytCardNo = String(e.detail.card).trim();
@@ -723,27 +719,6 @@
                       console.log(`[BHYT Extension Main World] Hook input.value (0ms): Chặn HIS gán placeholder (${valStr}) vào ô Ngày sinh -> Giữ nguyên ngày sinh Cổng:`, activeDob);
                       val = activeDob;
                     }
-                  }
-                } else if (id === 'sobhyt_hc' || name === 'sobhyt_hc' || id === 'suatt_sobhyt' || name === 'suatt_sobhyt' || (isBangKePage && (id === 'sobhyt' || name === 'sobhyt'))) {
-                  // Hook bảo vệ Số BHYT trong modal: Chặn đứng hoàn toàn việc HIS gán 0 hoặc đè mất thẻ hợp lệ
-                  const valStr = String(val || '').trim().replace(/\s+/g, '').toUpperCase();
-                  if (valStr === '0' || val === 0) {
-                    const currentGoodCard = this.dataset?.lastGoodCard || this.getAttribute('data-last-good-card') || this.getAttribute('data-last-card') ||
-                                         getActiveVerifiedCardNo() || window.__lastVerifiedBhytCard ||
-                                         (this.value && this.value !== '0' && this.value.length >= 8 ? this.value : '');
-                    if (currentGoodCard && currentGoodCard.length >= 8) {
-                      console.log(`[BHYT Extension Main World] Hook input.value (0ms): Chặn đứng HIS gán 0 vào ${id || name} -> Ép giữ nguyên thẻ BHYT:`, currentGoodCard);
-                      val = currentGoodCard;
-                      if (window.$) {
-                        try { window.$(this).data('bhyt17BaoCaoHCValue', currentGoodCard); } catch (e) {}
-                      }
-                    } else {
-                      console.log(`[BHYT Extension Main World] Hook input.value (0ms): Chặn gán 0 vào ${id || name} (bỏ qua lệnh gán 0 của HIS)`);
-                      return; // Bỏ qua hoàn toàn lệnh gán 0 của HIS
-                    }
-                  } else if (valStr && valStr.length >= 8 && valStr !== '0') {
-                    if (this.dataset) this.dataset.lastGoodCard = valStr;
-                    window.__lastVerifiedBhytCard = valStr;
                   }
                 }
               }
@@ -1561,30 +1536,6 @@
                   if (vStr && (vStr.toLowerCase() === 'dd/mm/yyyy' || vStr === '__/__/____')) {
                     console.log(`[BHYT Extension Main World] Hook $.fn.val (0ms): Chặn HIS gán placeholder (${vStr}) vào ô Ngày sinh -> Ép giữ nguyên ngày sinh Cổng:`, activeDob);
                     return origVal.call(this, activeDob);
-                  }
-                }
-
-                // 2.2. Hook bảo vệ ô Số BHYT trong modal (#sobhyt_hc, #suatt_sobhyt)
-                const isCardHcField = id === 'sobhyt_hc' || name === 'sobhyt_hc' || id === 'suatt_sobhyt' || name === 'suatt_sobhyt' || (isBangKePage && (id === 'sobhyt' || name === 'sobhyt'));
-                if (isCardHcField && arguments.length > 0) {
-                  const vStr = String(value || '').trim().replace(/\s+/g, '').toUpperCase();
-                  if (vStr === '0' || value === 0) {
-                    const currentGoodCard = el.dataset?.lastGoodCard || el.getAttribute?.('data-last-good-card') || el.getAttribute?.('data-last-card') ||
-                                         getActiveVerifiedCardNo() || window.__lastVerifiedBhytCard ||
-                                         (el.value && el.value !== '0' && el.value.length >= 8 ? el.value : '');
-                    if (currentGoodCard && currentGoodCard.length >= 8) {
-                      console.log(`[BHYT Extension Main World] Hook $.fn.val (0ms): Chặn HIS gán 0 vào ${id || name} -> Ép giữ thẻ BHYT:`, currentGoodCard);
-                      if (window.$) {
-                        try { window.$(el).data('bhyt17BaoCaoHCValue', currentGoodCard); } catch (e) {}
-                      }
-                      return origVal.call(this, currentGoodCard);
-                    } else {
-                      console.log(`[BHYT Extension Main World] Hook $.fn.val (0ms): Chặn HIS gán 0 vào ${id || name} (bỏ qua lệnh)`);
-                      return this;
-                    }
-                  } else if (vStr && vStr.length >= 8 && vStr !== '0') {
-                    if (el.dataset) el.dataset.lastGoodCard = vStr;
-                    window.__lastVerifiedBhytCard = vStr;
                   }
                 }
 
