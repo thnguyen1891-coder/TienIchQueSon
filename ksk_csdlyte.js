@@ -150,6 +150,43 @@
     return null;
   }
 
+  // ---------- Kiểm tra chữ ký số trước khi đẩy ----------
+  // Cổng vẫn nhận phiếu thiếu CKS_NGUOI_KET_LUAN / CKS_BENH_VIEN nhưng để kẹt ở "Đang thực hiện".
+  // csdlyte hiện "đã ký" cả khi con dấu không có chứng thư → phải đọc khối chữ ký trên bản in:
+  // có "Người kết luận · Ký bởi" và "Cơ quan / Đơn vị (đóng dấu) · Ký bởi · Số CTS".
+  const SIG_WAIT = 60000;        // chờ csdlyte ghi xong chữ ký
+  const SIG_SKEW = 10 * 60000;   // cho phép đồng hồ máy lệch so với máy chủ
+  const SIG_STOP = 2;            // số hồ sơ liên tiếp thiếu chữ ký thì dừng hẳn (nghi lỗi cấu hình ký số)
+  const FKEY = 'kskSigFail';
+  function parseSigs(text, since) {
+    const segs = text.replace(/\s+/g, ' ').split('✓ Chữ ký số — ').slice(1);
+    const kl = segs.find((s) => /^Người kết luận\s*Ký bởi:\s*\S/.test(s));
+    const dau = segs.find((s) => /^Cơ quan \/ Đơn vị \(đóng dấu\)\s*Ký bởi:\s*\S/.test(s));
+    const missing = [];
+    if (!kl) missing.push('không có chữ ký người kết luận');
+    if (!dau) missing.push('không có con dấu đơn vị');
+    else if (!/Số CTS:\s*[0-9a-f]{8,}/i.test(dau)) missing.push('con dấu đơn vị không kèm số chứng thư (kiểm tra cấu hình ký số: serial, TOTP)');
+    if (!missing.length && since) {
+      const m = kl.match(/Ký ngày:\s*(\d\d):(\d\d):(\d\d) (\d\d?)\/(\d\d?)\/(\d{4})/);
+      const t = m ? new Date(+m[6], +m[5] - 1, +m[4], +m[1], +m[2], +m[3]).getTime() : 0;
+      if (t && t < since - SIG_SKEW) missing.push(`chưa ký lại xong (chữ ký hiện có từ ${m[0].replace(/Ký ngày:\s*/, '')})`);
+    }
+    return missing;
+  }
+  // Trả về { missing: [...] } hoặc { login } / { err }
+  async function checkSigs(id, since) {
+    try {
+      const res = await fetch('/records/' + id + '/print', { credentials: 'include', cache: 'no-store' });
+      if (res.url.includes('/login')) return { login: true };
+      if (!res.ok) return { err: 'HTTP ' + res.status };
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+      doc.querySelectorAll('script,style').forEach((e) => e.remove());
+      const text = doc.body.textContent;
+      if (!text.includes('Người kết luận')) return { err: 'bản in không đọc được' };
+      return { missing: parseSigs(text, since) };
+    } catch (e) { return { err: String((e && e.message) || e) }; }
+  }
+
   async function stopRun(msg, finished) {
     await set(RKEY, { active: false });
     setAuto(false);
@@ -266,6 +303,31 @@
       }
       const lt = [...row.querySelectorAll('button')].find((b) => ((b.title || '') + (b.getAttribute('aria-label') || '')).includes('Liên thông hồ sơ #' + it.id));
       if (!lt) return retry('không thấy nút Liên thông của hồ sơ');
+      // Chỉ đẩy khi đủ chữ ký người kết luận + con dấu có chứng thư
+      log(`${it.name} (#${it.id}) — kiểm tra chữ ký trước khi đẩy…`);
+      const sigEnd = Date.now() + SIG_WAIT;
+      let sig = await checkSigs(it.id, it.signedAt);
+      while (!sig.login && (sig.err || sig.missing.length) && Date.now() < sigEnd) { await sleep(5000); sig = await checkSigs(it.id, it.signedAt); }
+      if (sig.login) { location.reload(); return; }
+      if (sig.err) return retry('chưa kiểm tra được chữ ký: ' + sig.err);
+      const still = await get(RKEY, { active: false });
+      if (!still.active) return; // đã bấm Dừng trong lúc chờ
+      if (sig.missing.length) {
+        const why = sig.missing.join('; ');
+        const nFail = (await get(FKEY, 0)) + 1;
+        // rounds = MAX_ROUNDS: chế độ tự động không tự ký lại hồ sơ này, chờ người dùng xử lý rồi bấm "Đặt lại lỗi"
+        await updateItem(it, { status: 'error', stage: '', tries: 0, rounds: MAX_ROUNDS, note: 'CHƯA ĐẨY — ' + why });
+        if (nFail >= SIG_STOP) {
+          await set(FKEY, 0);
+          const msg = `Đã dừng: ${nFail} hồ sơ liên tiếp thiếu chữ ký (${why}). Kiểm tra cấu hình ký số, rồi bấm "Đặt lại lỗi" và "Ký & đẩy lại".`;
+          const a = await get(AKEY, { active: false });
+          if (a.active) await setA({ active: false, msg });
+          return stopRun(msg);
+        }
+        await set(FKEY, nFail);
+        location.reload(); return;
+      }
+      await set(FKEY, 0);
       if (!it.why || !/^trang báo/.test(it.why)) await updateItem(it, { why: `đã bấm Liên thông ${tries} lần, hồ sơ chưa chuyển "Chờ Cổng ETL"` });
       lt.click();
       // Sau khi bấm, trang gọi /api/byt/sync (mất vài giây đến vài chục giây) rồi mới đổi sang "Chờ Cổng ETL"
@@ -414,7 +476,8 @@
     body.appendChild(btn('Dừng', '#6b7280', () => stopRun('Đã dừng.')));
     body.appendChild(btn('Đặt lại lỗi', '#9ca3af', async () => {
       const q = await get(QKEY, []);
-      q.forEach((x) => { if (x.status === 'error') { x.status = 'deleted'; x.stage = ''; x.tries = 0; x.note = ''; x.why = ''; x.unmarks = 0; } });
+      q.forEach((x) => { if (x.status === 'error') { x.status = 'deleted'; x.stage = ''; x.tries = 0; x.note = ''; x.why = ''; x.unmarks = 0; x.rounds = 0; x.signedAt = 0; } });
+      await set(FKEY, 0);
       await set(QKEY, q); render();
     }));
     body.appendChild(btn('Dọn hồ sơ đã xong', '#0f766e', async () => {
