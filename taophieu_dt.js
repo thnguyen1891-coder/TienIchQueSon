@@ -334,10 +334,15 @@
 
   // Dùng toa cũ: mở hộp, chọn đúng phiếu nguồn, Load toa cũ. Trả về số dòng đã chép (0 = phiếu nguồn không có)
   async function dungToaCu(btnId, tabText, gridId, src, label, log, kho) {
+    // Số dòng phiếu nguồn có (đọc API lúc Xem trước / chọn nguồn); null = không biết
+    const t = src && src.toa;
+    const expect = !t ? null : btnId === 'dungtoacu_vtyt' ? t.vt.length : btnId === 'bt_dungtoacu_dongy' ? t.dy.length : t.thuoc.length;
+    if (expect === 0) { log(`    ${label}: phiếu ${src.ngay} không có -> bỏ qua`); return 0; }
     openBottomTab(tabText);
     await sleep(400);
-    const btn = $id(btnId);
-    if (!btn || btn.disabled) throw new Error(`Nút "Dùng toa cũ" (${label}) đang khóa`);
+    // Nút có thể còn khóa một lúc sau khi chép phần trước (HIS đang xử lý) -> chờ tối đa 6 giây
+    const btn = await waitFor(() => { const b = $id(btnId); return b && !b.disabled ? b : null; }, 6000, 200);
+    if (!btn) throw new Error(`Nút "Dùng toa cũ" (${label}) đang khóa`);
     const have = document.querySelectorAll(`#${gridId} tr.jqgrow`).length;
     if (have) { log(`    ${label}: phiếu mới đã có ${have} dòng -> không chép thêm (tránh trùng)`); return have; }
     // Chọn kho giống toa nguồn (VD Đông Y: mặc định KHO NỘI TRÚ -> HIS báo "không thêm được vào toa")
@@ -355,27 +360,44 @@
       }
       if (s && s.selectedIndex >= 0) log(`    ${label}: kho ${s.options[s.selectedIndex].text.trim()}`);
     }
+    // Đánh dấu các dòng cũ của hộp Dùng toa cũ (còn lại từ lần chép trước, VD Thuốc rồi tới Vật tư):
+    // HIS nạp lại danh sách phiếu bằng ajax -> phải chờ dòng MỚI, không thì bấm nhầm dòng cũ (đang được chọn sẵn)
+    // làm HIS không nạp thuốc của phiếu nguồn -> tưởng phiếu không có, bỏ qua.
+    document.querySelectorAll('#list_ngaykham_tc tr.jqgrow').forEach(r => { r.dataset.bhytOld = '1'; });
     btn.click();
     const load = await waitFor(() => (popup() && 'popup') || (shown($id('bt_loadtoacu_tc')) && 'dlg'), 8000, 150);
     if (load === 'popup') throw new Error(`${label}: HIS báo "${await closePopup(true)}"`);
     if (!load) throw new Error(`${label}: không mở được hộp "Dùng toa cũ"`);
-    await waitFor(() => document.querySelectorAll('#list_ngaykham_tc tr.jqgrow').length, 6000, 150);
-    const row = Array.from(document.querySelectorAll('#list_ngaykham_tc tr.jqgrow'))
-      .find(r => (r.querySelector('td[aria-describedby="list_ngaykham_tc_STT_DIEUTRI"]')?.textContent || '').trim() === src.stt);
-    if (!row) { $id('bt_dong_tc').click(); throw new Error(`${label}: hộp Dùng toa cũ không có phiếu ${src.stt}`); }
-    if (row.getAttribute('aria-selected') !== 'true') {
-      (Array.from(row.cells).find(shown) || row.cells[0]).click();
-      await waitFor(() => row.getAttribute('aria-selected') === 'true', 3000, 100);
-    }
-    // Chờ bảng thuốc của phiếu nguồn nạp xong (đứng yên)
+    const dongHop = async () => { if (shown($id('bt_dong_tc'))) { $id('bt_dong_tc').click(); await sleep(400); } };
+    const sttOf = r => (r.querySelector('td[aria-describedby="list_ngaykham_tc_STT_DIEUTRI"]')?.textContent || '').trim();
+    const loading = id => shown($id('load_' + id));
+    const row = await waitFor(() => {
+      if (loading('list_ngaykham_tc')) return null;
+      const rs = Array.from(document.querySelectorAll('#list_ngaykham_tc tr.jqgrow')).filter(r => !r.dataset.bhytOld);
+      return rs.find(r => sttOf(r) === src.stt) || null;
+    }, 12000, 150);
+    if (!row) { await dongHop(); throw new Error(`${label}: hộp Dùng toa cũ không có phiếu ${src.stt} (hoặc HIS nạp danh sách quá 12 giây)`); }
+    // Luôn bấm chọn dòng phiếu nguồn để HIS nạp thuốc của phiếu đó (bảng thuốc đã bị HIS xóa lúc mở hộp)
+    (Array.from(row.cells).find(shown) || row.cells[0]).click();
+    await waitFor(() => row.getAttribute('aria-selected') === 'true', 3000, 100);
+    // Chờ bảng thuốc của phiếu nguồn nạp xong: đủ số dòng đã biết, hoặc đứng yên;
+    // chưa có dòng nào thì chờ ít nhất 4 giây (HIS chậm) trước khi kết luận phiếu không có
     let n = -1, since = Date.now();
     const t0 = Date.now();
-    while (Date.now() - t0 < 5000) {
-      const k = document.querySelectorAll('#list_thuocbhyt_tc tr.jqgrow').length;
-      if (k !== n) { n = k; since = Date.now(); } else if (Date.now() - since > 1000) break;
+    while (Date.now() - t0 < 15000) {
+      const k = loading('list_thuocbhyt_tc') ? -1 : document.querySelectorAll('#list_thuocbhyt_tc tr.jqgrow').length;
+      if (expect && k >= expect) { n = k; break; }
+      if (k !== n) { n = k; since = Date.now(); }
+      else if (k > 0 && Date.now() - since > 1200) break;
+      else if (k === 0 && Date.now() - t0 > (expect ? 10000 : 4000)) break;
       await sleep(150);
     }
-    if (!n) { $id('bt_dong_tc').click(); await sleep(400); log(`    ${label}: phiếu ${src.ngay} không có -> bỏ qua`); return 0; }
+    if (n < 0) n = 0;
+    if (!n) {
+      await dongHop();
+      if (expect) throw new Error(`${label}: phiếu ${src.ngay} có ${expect} dòng nhưng hộp Dùng toa cũ không nạp được (HIS chậm) - chạy lại`);
+      log(`    ${label}: phiếu ${src.ngay} không có -> bỏ qua`); return 0;
+    }
     const thang = $id('sothang_vpc');
     if (kho && kho.sel === 'tuthuoctoadongy' && shown(thang)) log(`    ${label}: số thang ${thang.value || '?'} (theo phiếu ${src.ngay})`);
     $id('bt_loadtoacu_tc').click();
