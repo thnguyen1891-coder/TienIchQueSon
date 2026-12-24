@@ -574,6 +574,31 @@
     if (toaErr) throw toaErr;
   }
 
+  // ---- Đối chiếu sau khi Lưu: đọc lại toa của phiếu mới TỪ MÁY CHỦ HIS (không dựa vào lưới trên màn hình)
+  // và so từng tên thuốc / vật tư / vị Đông Y với phiếu nguồn. Thiếu món nào -> ghi tên vào cảnh báo.
+  async function verifyToa(p, stt, src, copy, log) {
+    toaCache.delete(`${p.sttBenhan}|${p.sttDot}|${stt}`);
+    let now = null;
+    for (let i = 0; i < 3 && !now; i++) { now = await toaOf(p, stt); if (!now) await sleep(1000); }
+    toaCache.delete(`${p.sttBenhan}|${p.sttDot}|${stt}`); // phiếu mới còn có thể sửa -> không giữ cache
+    if (!now) { log('    🔎 Đối chiếu: không đọc được toa phiếu mới từ HIS'); warns.push('chưa đối chiếu được toa'); return; }
+    const norm = s => String(s).toLowerCase().replace(/\s+/g, ' ').trim();
+    const parts = [
+      copy.thuoc && ['Thuốc', src.toa.thuoc, now.thuoc],
+      copy.vattu && ['Vật tư', src.toa.vt, now.vt],
+      copy.dongy && !copy.dyBt && ['Đông Y', src.toa.dy, now.dy],
+    ].filter(Boolean);
+    const out = [];
+    for (const [lb, a, b] of parts) {
+      const left = b.map(norm);
+      const miss = [];
+      a.forEach(x => { const i = left.indexOf(norm(x)); if (i >= 0) left.splice(i, 1); else miss.push(x); });
+      out.push(`${lb} ${a.length - miss.length}/${a.length}`);
+      if (miss.length) warns.push(`${lb} thiếu: ${miss.slice(0, 5).join(', ')}${miss.length > 5 ? ` (+${miss.length - 5})` : ''}`);
+    }
+    if (parts.length) log(`    🔎 Đối chiếu với HIS (phiếu ${stt} so phiếu ${src.stt}): ${out.join(' · ')}`);
+  }
+
   // ---- 1 bệnh nhân ----
   const toaTxt = t => t ? `${t.thuoc.length} thuốc, ${t.vt.length} VT${t.dy.length ? `, ${t.dy.length} vị ĐY` : ''}` : 'không đọc được toa';
   async function processPatient(p, n, dry, log, maxD, copy = {}, want = '') {
@@ -640,6 +665,7 @@
           throw new Error(`Phiếu ${stt} (ngày ${ngay}) đã tạo nhưng chép từ phiếu trước bị lỗi: ${e.message} -> kiểm tra/làm tay phần còn lại`);
         }
       }
+      if (toaSrc && toaSrc.toa) await verifyToa(p, stt, toaSrc, copy, log);
       const w = warns.length ? ` ⚠ ${warns.join('; ')} - kiểm tra lại toa` : '';
       made.push(`${ngay} (phiếu ${stt})${w}`);
       log(`  ${w ? '⚠' : '✅'} Phiếu ${stt}: ngày ${ngay}${w}`);
