@@ -134,13 +134,17 @@
     };
     const names = a => a.map(x => String(x.TEN_VAT_TU || x.TENVATTU || '').trim());
     try {
-      const dyRows = await get('noitru_toadongy');
-      // Kho của toa Đông Y nguồn (kho xuất hiện nhiều nhất) - phải chọn đúng kho thì HIS mới chép được
-      const kc = new Map();
-      dyRows.forEach(x => { const k = String(x.MAKHOVATTU ?? ''); if (k) kc.set(k, (kc.get(k) || 0) + 1); });
-      const dyKho = [...kc.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0])[0] || '';
-      const dyTenKho = (dyRows.find(x => String(x.MAKHOVATTU) === dyKho) || {}).TENKHOVATTU || '';
-      const v = { thuoc: names(await get('noitru_toathuoc')), vt: names(await get('noitru_toavattu')), dy: names(dyRows), dyKho, dyTenKho };
+      // Kho của toa nguồn (kho xuất hiện nhiều nhất) - phải chọn đúng kho thì HIS mới chép được
+      // (VD toa lấy ở TỦ TRỰC KHOA mà chọn KHO ĐÔNG DƯỢC -> HIS báo "vượt số lượng tồn kho", không chép dòng nào)
+      const khoOf = rows => {
+        const kc = new Map();
+        rows.forEach(x => { const k = String(x.MAKHOVATTU ?? ''); if (k) kc.set(k, (kc.get(k) || 0) + 1); });
+        const k = [...kc.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0])[0] || '';
+        return [k, (rows.find(x => String(x.MAKHOVATTU) === k) || {}).TENKHOVATTU || ''];
+      };
+      const dyRows = await get('noitru_toadongy'), thRows = await get('noitru_toathuoc'), vtRows = await get('noitru_toavattu');
+      const [dyKho, dyTenKho] = khoOf(dyRows), [thKho, thTenKho] = khoOf(thRows), [vtKho, vtTenKho] = khoOf(vtRows);
+      const v = { thuoc: names(thRows), vt: names(vtRows), dy: names(dyRows), dyKho, dyTenKho, thKho, thTenKho, vtKho, vtTenKho };
       toaCache.set(key, v);
       return v;
     } catch (_) { return null; }
@@ -535,10 +539,17 @@
     let toaErr = null;
     try {
       const kk = opts.kho || {};
+      // Kho: ưu tiên kho của toa nguồn (nếu ô kho trên HIS có); không có thì dùng kho cấu hình theo khoa
+      const st = tsrc.toa || {};
+      const khoPick = (sel, srcV, srcN, cfgV, cfgN) => {
+        const s = $id(sel);
+        if (srcV && s && Array.from(s.options).some(o => o.value === srcV)) return { sel, value: srcV, name: srcN, soft: true };
+        return cfgV ? { sel, value: cfgV, name: cfgN, soft: true } : null;
+      };
       if (opts.thuoc) await dungToaCu('dungtoacu_bhyt', 'Toa thuốc', 'list_thuocbhyt', tsrc, 'Thuốc', log,
-        kk.thuoc ? { sel: 'tuthuoctoathuoc', value: kk.thuoc, name: kk.thuocTen, soft: true } : null);
+        khoPick('tuthuoctoathuoc', st.thKho, st.thTenKho, kk.thuoc, kk.thuocTen));
       if (opts.vattu) await dungToaCu('dungtoacu_vtyt', 'Vật tư y tế', 'list_vattubhyt', tsrc, 'Vật tư y tế', log,
-        kk.vattu ? { sel: 'tuthuoctoavattu', value: kk.vattu, name: kk.vattuTen, soft: true } : null);
+        khoPick('tuthuoctoavattu', st.vtKho, st.vtTenKho, kk.vattu, kk.vattuTen));
       if (opts.dyBt) {
         if (!$id('load_btdy')) log('    Toa Đông Y: trang HIS không có nút Lấy bài thuốc -> bỏ qua');
         else await layBaiThuoc(opts.dyBt, opts.dyThang, opts.dyKho, log);
