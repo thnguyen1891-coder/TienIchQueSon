@@ -10,6 +10,15 @@
   window.__bhytNvMkLoaded = true;
 
   const MK_MACDINH = 'His@2016';
+  // Ràng buộc mật khẩu: giống hệt trang /web_his/doimatkhau của HIS
+  const MK_RULES = [
+    ['Số', p => /[0-9]/.test(p)],
+    ['Ký tự thường', p => /[a-z]/.test(p)],
+    ['Ký tự in hoa', p => /[A-Z]/.test(p)],
+    ['Ký tự đặc biệt', p => /[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(p)],
+    ['Tối thiểu 8 ký tự', p => p.length >= 8],
+  ];
+  const mkThieu = p => MK_RULES.filter(r => !r[1](p)).map(r => r[0]);
 
   // ---- md5 (blueimp JavaScript-MD5, nhánh hex như $.md5 của HIS) ----
   function md5(s) {
@@ -100,6 +109,8 @@
       '    <label>Tên đăng nhập <input type="text" class="bmk-user" value="' + esc(tendn) + '"></label>' +
       '    <div class="bmk-note">' + (tendn ? 'Lấy từ cột "Số CMT". Sai thì sửa lại ô này.' : 'Nhân viên chưa có "Số CMT" - nhập tên đăng nhập.') + '</div>' +
       '    <label>Mật khẩu mới <input type="text" class="bmk-new" placeholder="để trống nếu chỉ reset về ' + MK_MACDINH + '"></label>' +
+      '    <div class="bmk-rules"><b>Mật khẩu bắt buộc phải chứa:</b>' +
+      MK_RULES.map(r => '<div class="bmk-rule"><i></i>' + esc(r[0]) + '</div>').join('') + '</div>' +
       '    <div class="bmk-act">' +
       '      <button type="button" class="bmk-reset">Reset về ' + MK_MACDINH + '</button>' +
       '      <button type="button" class="bmk-change">Đổi sang mật khẩu này</button>' +
@@ -110,8 +121,9 @@
     document.body.appendChild(overlay);
     const q = s => overlay.querySelector(s);
     const log = (m, cls) => { const el = q('.bmk-log'); el.innerHTML = '<span class="' + (cls || '') + '">' + esc(m) + '</span>'; };
-    overlay.addEventListener('mousedown', e => { if (e.target === overlay) closePopup(); });
-    q('.bmk-x').addEventListener('click', closePopup);
+    // Đang reset/đổi thì không cho đóng: đóng giữa chừng sẽ dừng sau bước reset (mật khẩu kẹt ở mặc định)
+    overlay.addEventListener('mousedown', e => { if (e.target === overlay && !isBusy) closePopup(); });
+    q('.bmk-x').addEventListener('click', () => { if (!isBusy) closePopup(); });
 
     q('.bmk-reset').addEventListener('click', async () => {
       if (!confirm('Khôi phục mật khẩu của "' + ten + '" (mã ' + ma + ') về mặc định ' + MK_MACDINH + '?')) return;
@@ -126,7 +138,8 @@
       const np = q('.bmk-new').value;
       if (!user) { log('Chưa có tên đăng nhập', 'err'); return; }
       if (!np) { log('Chưa nhập mật khẩu mới (muốn về mặc định thì bấm "Reset về ' + MK_MACDINH + '")', 'err'); return; }
-      if (np.length < 4) { log('Mật khẩu mới quá ngắn', 'err'); return; }
+      const thieu = mkThieu(np);
+      if (thieu.length) { log('Mật khẩu mới chưa đạt, còn thiếu: ' + thieu.join(', '), 'err'); return; }
       if (!confirm('Đổi mật khẩu của "' + ten + '" (đăng nhập: ' + user + ') sang:\n\n' + np +
         '\n\nTiện ích sẽ reset về ' + MK_MACDINH + ' trước rồi đổi sang mật khẩu trên. Tiếp tục?')) return;
       busy(true);
@@ -141,7 +154,22 @@
       busy(false);
     });
 
-    function busy(on) { ['.bmk-reset', '.bmk-change'].forEach(s => { q(s).disabled = on; }); }
+    // Tô ✔ / ✖ từng ràng buộc khi gõ; chưa đạt đủ thì khóa nút Đổi (nút Reset vẫn dùng được)
+    let isBusy = false;
+    function syncRules() {
+      const np = q('.bmk-new').value;
+      overlay.querySelectorAll('.bmk-rule').forEach((el, i) => {
+        const ok = MK_RULES[i][1](np);
+        el.classList.toggle('ok', ok);
+        el.firstElementChild.textContent = ok ? '✔' : '✖';
+      });
+      const bt = q('.bmk-change');
+      bt.disabled = isBusy || mkThieu(np).length > 0;
+      bt.title = isBusy || !bt.disabled ? '' : 'Mật khẩu mới chưa đạt đủ ràng buộc';
+    }
+    function busy(on) { isBusy = on; if (!overlay) return; q('.bmk-reset').disabled = on; q('.bmk-new').disabled = on; syncRules(); }
+    q('.bmk-new').addEventListener('input', syncRules);
+    syncRules();
     q('.bmk-new').focus();
   }
 
@@ -226,7 +254,11 @@
     '#bhyt-mk-dialog .bmk-act button { flex: 1; padding: 7px 6px; font-weight: bold; border-radius: 4px; cursor: pointer; border: 1px solid #145a32; }' +
     '#bhyt-mk-dialog .bmk-reset { background: #f3e5f5; border-color: #6a1b9a; color: #4a148c; }' +
     '#bhyt-mk-dialog .bmk-change { background: #1d6f42; color: #fff; }' +
-    '#bhyt-mk-dialog .bmk-act button:disabled { opacity: .6; cursor: wait; }' +
+    '#bhyt-mk-dialog .bmk-act button:disabled { opacity: .5; cursor: not-allowed; }' +
+    '#bhyt-mk-dialog .bmk-rules { margin-top: 8px; padding: 8px 10px; background: #f1f1f1; border-radius: 3px; font-size: 12px; }' +
+    '#bhyt-mk-dialog .bmk-rule { margin-top: 4px; color: #c62828; }' +
+    '#bhyt-mk-dialog .bmk-rule.ok { color: #1d6f42; }' +
+    '#bhyt-mk-dialog .bmk-rule i { display: inline-block; width: 22px; font-style: normal; }' +
     '#bhyt-mk-dialog .bmk-log { margin-top: 10px; min-height: 18px; font-size: 12px; }' +
     '#bhyt-mk-dialog .bmk-log .ok { color: #1d6f42; font-weight: bold; }' +
     '#bhyt-mk-dialog .bmk-log .err { color: #c62828; font-weight: bold; }';
